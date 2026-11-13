@@ -94,7 +94,7 @@ async def login_post(request: Request, email: str = Form(...), password: str = F
     if needs_rehash(user["password_hash"]):
         migrate_password_on_login(db, user["id"], password)
     request.session["user_id"] = user["id"]
-    redirect_to = "/admin" if user["role"] == "admin" else "/"
+    redirect_to = "/admin" if user["role"] in ("admin", "editor") else "/"
     return RedirectResponse(redirect_to, status_code=302)
 
 
@@ -166,7 +166,7 @@ async def google_callback(request: Request, code: str = None, state: str = None,
             db.commit()
             user = db.execute("SELECT * FROM users WHERE id=?", (cur.lastrowid,)).fetchone()
     request.session["user_id"] = user["id"]
-    redirect_to = "/admin" if user["role"] == "admin" else "/"
+    redirect_to = "/admin" if user["role"] in ("admin", "editor") else "/"
     return RedirectResponse(redirect_to, status_code=302)
 
 

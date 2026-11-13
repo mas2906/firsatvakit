@@ -20,7 +20,7 @@ from telegram_pub import notify_pending_approval, notify_approved_deal_update
 from config import HB_CART_BASELINE_UNTIL, SCAN_ONLY_PLATFORMS, SCAN_ONLY_SQL
 from sync_status import paused_platforms
 
-from .deps import now_str, require_admin
+from .deps import now_str, require_admin, require_staff
 
 log = logging.getLogger("main")
 
@@ -742,8 +742,8 @@ async def scan_status(request: Request):
 
 @router.get("/api/admin-live")
 async def admin_live(request: Request):
-    """Admin paneli canlı istatistikler — pending deals, stats."""
-    require_admin(request)
+    """Admin paneli canlı istatistikler — pending deals, stats. Editör de görür (yalnız sayılar)."""
+    require_staff(request)
     db = get_db()
     pending_count = db.execute(
         "SELECT COUNT(*) FROM deals d JOIN products p ON d.product_id=p.id "

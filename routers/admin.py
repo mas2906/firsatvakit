@@ -23,8 +23,8 @@ from sync_status import PAUSE_KEY, paused_platforms
 
 from .api import (DAILY_JOB_KEYS, MAIN_PLATFORMS, SCRAPER_PLATFORMS, _dispatch_scrape,
                   _run_cross_search, request_hold_release)
-from .deps import (_verify_csrf, cache_invalidate_index, current_user,
-                   now_str, require_admin, require_csrf, templates)
+from .deps import (ROLES, _verify_csrf, cache_invalidate_index, current_user,
+                   now_str, require_admin, require_csrf, require_staff, templates)
 
 router = APIRouter(dependencies=[Depends(require_csrf)])
 
@@ -149,7 +149,7 @@ async def admin_scraper_pause(request: Request, platform: str = Form(...), pause
 
 @router.get("/admin")
 async def admin_panel(request: Request, q: str = ""):
-    user = require_admin(request)
+    user = require_staff(request)       # editör de girer; şablon yalnız onay bölümünü gösterir
     db = get_db()
     stats = db.execute("""SELECT (SELECT COUNT(*) FROM products) as products,
         (SELECT COUNT(*) FROM deals) as deals, (SELECT COUNT(*) FROM deals WHERE active=1) as active_deals,
@@ -266,12 +266,45 @@ async def admin_panel(request: Request, q: str = ""):
         "search_q": q, "pending_links": pending_links,
         "scraper_errors": scraper_errors, "bulk_result": bulk_result,
         "deleted_24h": deleted_24h, "deleted_reasons": deleted_reasons,
+        "is_admin": user["role"] == "admin",
+        "users": _admin_users(db) if user["role"] == "admin" else [],
     })
+
+
+def _admin_users(db) -> list:
+    return db.execute(
+        "SELECT id, username, email, role, (google_id IS NOT NULL) AS google, created_at "
+        "FROM users ORDER BY (role='admin') DESC, (role='editor') DESC, id"
+    ).fetchall()
+
+
+@router.post("/admin/user/{user_id}/role")
+async def admin_set_user_role(user_id: int, request: Request, role: str = Form(...)):
+    """Kullanıcının rolünü değiştir (yalnız admin). Kendi rolünü ve son kalan adminin
+    yetkisini değiştirmek engellenir — panel kilitlenmesin (2026-11-13)."""
+    from fastapi.responses import JSONResponse
+    me = require_admin(request)
+    if role not in ROLES:
+        return JSONResponse({"ok": False, "error": "Geçersiz rol"}, status_code=400)
+    if user_id == me["id"]:
+        return JSONResponse({"ok": False, "error": "Kendi rolünü değiştiremezsin"}, status_code=400)
+    db = get_db()
+    target = db.execute("SELECT id, username, role FROM users WHERE id=?", (user_id,)).fetchone()
+    if not target:
+        return JSONResponse({"ok": False, "error": "Kullanıcı bulunamadı"}, status_code=404)
+    if target["role"] == "admin" and role != "admin":
+        admins = db.execute("SELECT COUNT(*) FROM users WHERE role='admin'").fetchone()[0]
+        if admins <= 1:
+            return JSONResponse({"ok": False, "error": "Son yöneticinin yetkisi alınamaz"}, status_code=400)
+    db.execute("UPDATE users SET role=? WHERE id=?", (role, user_id))
+    db.commit()
+    log.info(f"Rol değişti: #{user_id} {target['username']} {target['role']} → {role} (yapan: {me['username']})")
+    return JSONResponse({"ok": True, "role": role})
 
 
 @router.post("/admin/deal/{deal_id}/approve")
 async def admin_approve_deal(deal_id: int, request: Request, affiliate_url: str = Form("")):
-    require_admin(request)
+    user = require_staff(request)
     db = get_db()
     deal = db.execute(
         "SELECT d.*, p.title, p.image_url, p.platform FROM deals d JOIN products p ON d.product_id=p.id WHERE d.id=?",
@@ -281,6 +314,8 @@ async def admin_approve_deal(deal_id: int, request: Request, affiliate_url: str 
         return RedirectResponse("/admin", status_code=302)
     if deal["status"] == "approved" or deal["platform"] in SCAN_ONLY_PLATFORMS:
         return RedirectResponse("/admin", status_code=302)
+    if user["role"] != "admin" and deal["status"] != "pending":
+        raise HTTPException(403, "Editör yalnız bekleyen fırsatları onaylayabilir")
     aff = affiliate_url.strip() if affiliate_url.strip() else None
     db.execute("UPDATE deals SET active=1, status='approved', affiliate_url=? WHERE id=?", (aff, deal_id))
     db.commit()
@@ -303,6 +338,9 @@ async def admin_approve_deal(deal_id: int, request: Request, affiliate_url: str 
     info = ""
     if prod_dict.get("cart_discount"):
         info += "🛒 Sepette fiyat — sepete ekleyince bu fiyata düşer\n"
+    from telegram_pub import stock_qty_text     # Telegram/WhatsApp ile aynı biçim
+    if stock_qty_text(prod_dict):
+        info += f"📦 Stok: {stock_qty_text(prod_dict)}\n"
     if (prod_dict.get("seller") or "").strip():
         info += f"🏪 Satıcı: {prod_dict['seller'].strip()[:60]}\n"
     if (prod_dict.get("barcode") or "").strip():
@@ -312,7 +350,7 @@ async def admin_approve_deal(deal_id: int, request: Request, affiliate_url: str 
                f"{info}\n👉 {link}\n\n🌐 firsatvakti.com")
     cache_invalidate_index()
     from urllib.parse import quote
-    log.info(f"Deal #{deal_id} onaylandı ve yayınlandı")
+    log.info(f"Deal #{deal_id} onaylandı ve yayınlandı (onaylayan: {user['username']}, {user['role']})")
     return RedirectResponse(f"/admin?wa_text={quote(wa_text)}&wa_deal={deal_id}", status_code=302)
 
 
@@ -320,7 +358,7 @@ async def admin_approve_deal(deal_id: int, request: Request, affiliate_url: str 
 async def admin_deal_share_image(deal_id: int, request: Request):
     """WhatsApp paylaşım penceresi için ürün görseli. Mağaza CDN'leri tarayıcıya CORS
     izni vermediğinden görsel sunucu üzerinden aynı origin'den verilir."""
-    require_admin(request)
+    require_staff(request)
     import httpx
     from fastapi.responses import Response
     from telegram_pub import _download_image
@@ -340,12 +378,14 @@ async def admin_deal_share_image(deal_id: int, request: Request):
 
 @router.post("/admin/deal/{deal_id}/reject")
 async def admin_reject_deal(deal_id: int, request: Request):
-    require_admin(request)
+    user = require_staff(request)
     db = get_db()
-    db.execute("UPDATE deals SET active=0, status='rejected' WHERE id=?", (deal_id,))
+    # Editör yalnız bekleyen fırsatı reddedebilir (yayındakini kapatamaz)
+    only_pending = "" if user["role"] == "admin" else " AND status='pending'"
+    db.execute(f"UPDATE deals SET active=0, status='rejected' WHERE id=?{only_pending}", (deal_id,))
     db.commit()
     cache_invalidate_index()
-    log.info(f"Deal #{deal_id} reddedildi")
+    log.info(f"Deal #{deal_id} reddedildi (reddeden: {user['username']}, {user['role']})")
     return RedirectResponse("/admin", status_code=302)
 
 

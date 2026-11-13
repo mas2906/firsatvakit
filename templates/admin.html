@@ -8,10 +8,11 @@
   <!-- Başlık -->
   <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:16px;margin-bottom:28px;">
     <div>
-      <h1 style="font-family:'Bebas Neue',sans-serif;font-size:40px;letter-spacing:1px;color:var(--text);margin:0 0 4px;">⚙️ ADMİN PANELİ</h1>
-      <p style="color:var(--muted);font-size:14px;font-weight:500;margin:0;">Hoş geldin, <strong style="color:var(--text);">{{ user.username }}</strong> — sınırsız yetki</p>
+      <h1 style="font-family:'Bebas Neue',sans-serif;font-size:40px;letter-spacing:1px;color:var(--text);margin:0 0 4px;">⚙️ {{ 'ADMİN PANELİ' if is_admin else 'FIRSAT ONAYI' }}</h1>
+      <p style="color:var(--muted);font-size:14px;font-weight:500;margin:0;">Hoş geldin, <strong style="color:var(--text);">{{ user.username }}</strong> — {{ 'sınırsız yetki' if is_admin else 'editör: bekleyen fırsatları onaylayıp reddedebilirsin' }}</p>
     </div>
     <div style="display:flex;gap:10px;flex-wrap:wrap;">
+      {% if is_admin %}
       <a href="/admin/articles" class="btn-tg" style="text-decoration:none;">📝 Makaleler</a>
       <form method="post" action="/admin/scan/run" id="scan-form" data-ajax="toast" data-msg="✓ Kuyruk sıfırlandı">
         <button type="submit" id="scan-btn" class="btn-add" style="border:none;cursor:pointer;">
@@ -21,10 +22,13 @@
       <button id="delete-errored-btn" onclick="deleteErroredProducts()" class="btn-add" style="border:none;cursor:pointer;background:linear-gradient(135deg,#dc2626,#f87171);">
         🗑 Hatalı Linkleri Sil
       </button>
+      {% endif %}
       <a href="/" class="btn-tg" style="text-decoration:none;">← Siteye Dön</a>
     </div>
   </div>
 
+  {# 2026-11-13: editör yalnız "Onay bekleyen fırsatlar" bölümünü görür; yetki asıl sunucuda (require_admin/require_staff) #}
+  {% if is_admin %}
 
   <!-- İSTATİSTİK KARTLARI -->
   <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px;margin-bottom:32px;">
@@ -507,7 +511,14 @@
   </details>
   {% endif %}
 
+  {% endif %}{# /is_admin: istatistik … Beymen/Karaca #}
+
   <!-- ══ ONAY BEKLEYEN FIRSATLAR ════════════════════════════ -->
+  {% if not pending_deals and not is_admin %}
+  <div style="background:var(--bg2);border:1.5px solid var(--border);border-radius:18px;padding:28px 24px;margin-bottom:28px;text-align:center;color:var(--muted);font-size:14px;">
+    ✓ Şu an onay bekleyen fırsat yok. Yeni fırsatlar geldikçe burada görünür.
+  </div>
+  {% endif %}
   {% if pending_deals %}
   <div style="background:var(--bg2);border:2px solid #f59e0b;border-radius:18px;overflow:hidden;margin-bottom:28px;box-shadow:0 4px 20px rgba(245,158,11,.12);">
     <div style="padding:20px 24px;border-bottom:1.5px solid var(--border);display:flex;align-items:center;justify-content:space-between;background:linear-gradient(135deg,#fffbeb,#fff);">
@@ -517,7 +528,7 @@
       </div>
       <div style="display:flex;align-items:center;gap:8px;">
         <span id="pending-deals-badge" style="background:#fef3c7;color:#92400e;font-size:12px;font-weight:700;padding:4px 12px;border-radius:8px;">{{ pending_deals|length }} bekliyor</span>
-        <button id="reject-all-deals-btn" onclick="rejectAllPendingDeals()" style="background:#dc2626;color:#fff;border:none;border-radius:8px;padding:5px 14px;font-size:12px;font-weight:700;cursor:pointer;">✘ Hepsini Reddet</button>
+        {% if is_admin %}<button id="reject-all-deals-btn" onclick="rejectAllPendingDeals()" style="background:#dc2626;color:#fff;border:none;border-radius:8px;padding:5px 14px;font-size:12px;font-weight:700;cursor:pointer;">✘ Hepsini Reddet</button>{% endif %}
       </div>
     </div>
 
@@ -594,6 +605,58 @@
     {% endfor %}
   </div>
   {% endif %}
+
+  {% if is_admin %}
+
+  <!-- ══ KULLANICILAR VE YETKİLER (2026-11-13) ═══════════════ -->
+  <details id="users-box" style="background:var(--bg2);border:1.5px solid var(--border);border-radius:18px;overflow:hidden;margin-bottom:28px;">
+    <summary style="padding:16px 24px;cursor:pointer;display:flex;align-items:center;gap:10px;list-style:none;">
+      <span style="font-size:20px;">👥</span>
+      <h2 style="font-family:'Bebas Neue',sans-serif;font-size:22px;letter-spacing:.5px;color:var(--text);margin:0;">KULLANICILAR VE YETKİLER</h2>
+      <span style="font-size:12px;color:var(--muted);font-weight:600;">{{ users|length }} kullanıcı ·
+        {{ users|selectattr('role', 'equalto', 'admin')|list|length }} yönetici ·
+        {{ users|selectattr('role', 'equalto', 'editor')|list|length }} editör</span>
+    </summary>
+    <div style="padding:0 24px 14px;font-size:12px;color:var(--muted);line-height:1.6;">
+      <b>Yönetici</b>: her şey (ürün silme, toplu red, scraper, kullanıcılar). <b>Editör</b>: paneli açar, bekleyen fırsatları tek tek onaylar/reddeder; başka hiçbir şeye dokunamaz.
+      Değişiklik anında geçerli olur. Kendi rolünü ve son yöneticinin yetkisini değiştiremezsin.
+    </div>
+    <div style="overflow-x:auto;">
+      <table style="width:100%;border-collapse:collapse;font-size:13px;">
+        <thead>
+          <tr style="background:var(--bg3);">
+            <th style="padding:8px 16px;text-align:left;font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;">ID</th>
+            <th style="padding:8px 16px;text-align:left;font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;">Kullanıcı</th>
+            <th style="padding:8px 16px;text-align:left;font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;">E-posta</th>
+            <th style="padding:8px 16px;text-align:left;font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;">Kayıt</th>
+            <th style="padding:8px 16px;text-align:left;font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;">Rol</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for u in users %}
+          <tr style="border-top:1px solid var(--border);">
+            <td style="padding:8px 16px;color:var(--muted);font-size:12px;">#{{ u.id }}</td>
+            <td style="padding:8px 16px;font-weight:600;color:var(--text);">{{ u.username }}{% if u.google %} <span style="font-size:10px;color:var(--muted);">(Google)</span>{% endif %}</td>
+            <td style="padding:8px 16px;color:var(--muted);font-size:12px;">{{ u.email }}</td>
+            <td style="padding:8px 16px;color:var(--muted);font-size:12px;">{{ (u.created_at or '')[:10] }}</td>
+            <td style="padding:8px 16px;">
+              {% if u.id == user.id %}
+              <span style="font-size:12px;font-weight:700;color:var(--fire);">Yönetici (sen)</span>
+              {% else %}
+              <select onchange="setUserRole({{ u.id }}, this)" data-prev="{{ u.role }}"
+                      style="background:var(--bg3);border:1.5px solid var(--border);border-radius:8px;padding:4px 8px;font-size:12px;font-weight:700;color:var(--text);">
+                <option value="user" {% if u.role == 'user' %}selected{% endif %}>Kullanıcı</option>
+                <option value="editor" {% if u.role == 'editor' %}selected{% endif %}>Editör</option>
+                <option value="admin" {% if u.role == 'admin' %}selected{% endif %}>Yönetici</option>
+              </select>
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </details>
 
   <!-- SON FIRTASLAR + SİL -->
   <div style="background:var(--bg2);border:1.5px solid var(--border);border-radius:18px;overflow:hidden;margin-bottom:28px;">
@@ -809,6 +872,8 @@
   </div>
   {% endif %}
 
+  {% endif %}{# /is_admin: kullanıcılar … hata logları #}
+
 </div>
 
 <style>
@@ -988,8 +1053,32 @@ function pollQueue() {
     if (qEl && s.queue_pending !== undefined) { qEl.textContent = s.queue_pending; }
   }).catch(function(){});
 }
-pollQueue();
-setInterval(pollQueue, 3000);
+// Kuyruk sayacı yöneticiye özel (/api/scan-status); editörde hiç çalışmaz
+var IS_ADMIN = {{ 'true' if is_admin else 'false' }};
+if (IS_ADMIN) {
+  pollQueue();
+  setInterval(pollQueue, 3000);
+}
+
+// Kullanıcı rolü (2026-11-13) — yetki sunucuda kontrol edilir, hata olursa seçim geri alınır
+function setUserRole(uid, sel) {
+  var prev = sel.getAttribute('data-prev'), role = sel.value;
+  var names = {user: 'Kullanıcı', editor: 'Editör', admin: 'Yönetici'};
+  if (role === 'admin' && !confirm('#' + uid + ' YÖNETİCİ yapılsın mı? Ürün silme, scraper ve kullanıcı yönetimi dahil her şeye yetkisi olur.')) {
+    sel.value = prev; return;
+  }
+  sel.disabled = true;
+  var body = new FormData(); body.append('role', role);
+  fetch('/admin/user/' + uid + '/role', {method: 'POST', body: body})
+    .then(function (r) { return r.json().then(function (d) { return {ok: r.ok && d.ok, d: d}; }); })
+    .then(function (res) {
+      sel.disabled = false;
+      if (!res.ok) { sel.value = prev; adminToast(res.d.error || 'İşlem yapılamadı', false); return; }
+      sel.setAttribute('data-prev', role);
+      adminToast('✓ #' + uid + ' artık ' + names[role]);
+    })
+    .catch(function () { sel.disabled = false; sel.value = prev; adminToast('İşlem yapılamadı', false); });
+}
 
 // Canlı istatistikler: 30 saniyede bir güncelle (pending deals, aktif fırsatlar, ürün sayısı)
 function pollLiveStats() {

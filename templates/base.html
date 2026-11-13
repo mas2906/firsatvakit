@@ -720,7 +720,7 @@
           <button class="user-avatar" id="userBtn" onclick="toggleDropdown()">{{ user.username[0].upper() }}</button>
           <div class="dropdown-menu" id="dropdownMenu">
             <a href="/settings">⚙️ Ayarlar</a>
-            {% if user.role == 'admin' %}<a href="/admin">🔧 Admin Panel</a>{% endif %}
+            {% if user.role in ('admin', 'editor') %}<a href="/admin">🔧 {{ 'Admin Panel' if user.role == 'admin' else 'Fırsat Onayı' }}</a>{% endif %}
             {% if user.role == 'admin' %}<a href="/admin/articles">📝 Makaleler</a>{% endif %}
             <a href="/logout" class="danger">🚪 Çıkış Yap</a>
           </div>

@@ -234,3 +234,17 @@ def require_admin(request: Request):
     if not user or user["role"] != "admin":
         raise HTTPException(403, "Erişim yok")
     return user
+
+
+# Roller (2026-11-13): user, editor, admin. Editör paneli açar ve bekleyen fırsatları
+# tek tek onaylar/reddeder; geri kalan her şey (silme, toplu red, scraper, kullanıcılar) admin.
+ROLES = ("user", "editor", "admin")
+STAFF_ROLES = ("admin", "editor")
+
+
+def require_staff(request: Request):
+    """Admin veya editör — yalnız fırsat onayı/reddi ve panel görüntüleme için."""
+    user = current_user(request)
+    if not user or user["role"] not in STAFF_ROLES:
+        raise HTTPException(403, "Erişim yok")
+    return user
