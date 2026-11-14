@@ -389,6 +389,71 @@ async def _requeue_worker():
             await asyncio.sleep(5)
 
 
+# ── Uzun engel uyarısı (2026-11-14, kullanıcı isteği) ─────────────────────────
+# Bir platform 1 saattir hiç fiyat okuyamıyor ve engel sayfası alıyorsa yöneticiye
+# Telegram'dan haber verilir; engel kalkınca "yeniden tarıyor" mesajı gider.
+# Panelden durdurulan platform için uyarı verilmez. Hâlâ sürüyorsa 6 saatte bir hatırlatır.
+BLOCK_ALERT_MINUTES = 60
+BLOCK_ALERT_MIN_BLOCKS = 5
+BLOCK_ALERT_REMIND_HOURS = 6
+_BLOCK_ALERT_PLATFORMS = ("amazon", "trendyol", "hepsiburada", "n11")
+_BLOCK_ALERT_NAMES = {"amazon": "Amazon", "trendyol": "Trendyol", "hepsiburada": "Hepsiburada", "n11": "N11"}
+_block_alerted: dict = {}   # platform -> (engelin fark edildiği an, son mesaj anı)
+
+
+def _tr_clock(utc_text) -> str:
+    try:
+        return (datetime.strptime(str(utc_text)[:19], "%Y-%m-%d %H:%M:%S") + timedelta(hours=3)).strftime("%d.%m %H:%M")
+    except Exception:
+        return "bilinmiyor"
+
+
+async def _block_alert_worker():
+    await asyncio.sleep(120)
+    while True:
+        try:
+            db = get_db()
+            paused = set(sync_status.paused_platforms(db))
+            now = datetime.utcnow()
+            since = (now - timedelta(minutes=BLOCK_ALERT_MINUTES)).strftime("%Y-%m-%d %H:%M:%S")
+            for platform in _BLOCK_ALERT_PLATFORMS:
+                name = _BLOCK_ALERT_NAMES[platform]
+                last_ok = db.execute(
+                    "SELECT MAX(last_seen_at) AS t FROM products WHERE platform=?", (platform,)
+                ).fetchone()["t"]
+                ok_recent = last_ok is not None and str(last_ok)[:19] >= since
+                state = _block_alerted.get(platform)
+                if state and (ok_recent or platform in paused):
+                    started, _ = state
+                    _block_alerted.pop(platform, None)
+                    if ok_recent:
+                        mins = int((now - started).total_seconds() // 60) + BLOCK_ALERT_MINUTES
+                        await send_admin_alert(f"✅ <b>{name} yeniden tarıyor</b>\n\nEngel yaklaşık {mins} dakika sürdü.")
+                    continue
+                if platform in paused or ok_recent:
+                    continue
+                blocks = db.execute(
+                    "SELECT COUNT(*) AS n FROM scraper_errors WHERE platform=? AND occurred_at>=? "
+                    "AND error_msg LIKE 'captcha%'", (platform, since)
+                ).fetchone()["n"]
+                if blocks < BLOCK_ALERT_MIN_BLOCKS:
+                    continue
+                if state and now - state[1] < timedelta(hours=BLOCK_ALERT_REMIND_HOURS):
+                    continue
+                await send_admin_alert(
+                    f"🚫 <b>{name} {'hâlâ ' if state else ''}engelli</b>\n\n"
+                    f"Son başarılı tarama: {_tr_clock(last_ok)}\n"
+                    f"Son 1 saatte {blocks} engel sayfası.\n"
+                    f"Scraper kendi kendine bekleyip yeniden deniyor; bir şey yapman gerekmiyor."
+                )
+                _block_alerted[platform] = (state[0] if state else now, now)
+                log.warning(f"[engel-uyarı] {platform}: {blocks} engel, son başarı {last_ok}")
+            db.commit()
+        except Exception as e:
+            log.error(f"[engel-uyarı] Hata: {e}")
+        await asyncio.sleep(300)
+
+
 async def main_loop():
     """Deal expire + DB temizliği. Scraping scraper_worker.py tarafından yapılır."""
     init_db()
@@ -400,6 +465,7 @@ async def main_loop():
             _requeue_worker(),
             _karaca_discovery_worker(),
             _beymen_sync_worker(),
+            _block_alert_worker(),
         )
     except Exception as e:
         log.critical(f"Scheduler beklenmedik hatayla durdu: {e}", exc_info=True)

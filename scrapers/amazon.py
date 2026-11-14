@@ -644,6 +644,38 @@ def _az_parse(html: str) -> Optional[dict]:
 
 
 # ── Katman 0: Playwright ───────────────────────────────────────────────────────
+def _az_is_age_gate(page, html: str) -> bool:
+    return ("/black-curtain/" in (page.url or "")
+            or 'id="black-curtain-yes-button"' in html)
+
+
+async def _az_pass_age_gate(page) -> Optional[str]:
+    """Yaş sayfasında "Evet"e basar, ürün sayfasının HTML'ini döndürür."""
+    try:
+        async with page.expect_navigation(wait_until="domcontentloaded", timeout=20000):
+            await page.click("#black-curtain-yes-button a", timeout=5000)
+    except Exception:
+        # Düğme bulunamazsa ya da tıklama gezinme başlatmazsa bağlantının kendisine git
+        try:
+            href = await page.get_attribute("#black-curtain-yes-button a", "href", timeout=2000)
+            if not href:
+                return None
+            await page.goto("https://www.amazon.com.tr" + href if href.startswith("/") else href,
+                            wait_until="domcontentloaded", timeout=20000)
+        except Exception:
+            return None
+    try:
+        await page.wait_for_selector(
+            "#corePriceDisplay_desktop_feature_div, #corePrice_feature_div, "
+            "#apex_offerDisplay_desktop, #productTitle",
+            timeout=6000,
+        )
+    except Exception:
+        pass
+    log.info("Amazon yas sayfasi gecildi: %s", page.url)
+    return await page.content()
+
+
 async def _az_pw_handler(page, url: str) -> Optional[dict]:
     # 2026-11-05 (kullanıcı isteği): Ekim'deki eski davranış geri alındı — ürüne
     # gitmeden önce ana sayfaya ısınma ziyareti. Kalıcı tarayıcı yolunda Amazon
@@ -678,6 +710,15 @@ async def _az_pw_handler(page, url: str) -> Optional[dict]:
     html = await page.content()
     if not html or len(html) < 3000:
         return None
+    # Yetişkin içerik uyarı kapısı (/black-curtain): Amazon "18 yaşından büyük müsünüz?"
+    # diye sorar. 2026-11-14 (kullanıcı isteği, kullanıcı 18 yaş üstü): "Evet"e basılır,
+    # Amazon bir çerez kaydedip ürüne döner. Bot doğrulaması değildir; ürünü yanlış
+    # kategoriye konmuş su/LEGO/vantilatör gibi ürünler de bu kapıya takılıyordu.
+    # Fırsatlar zaten elle onaylandığı için gerçekten yetişkin ürünü yayına çıkmaz.
+    if _az_is_age_gate(page, html):
+        html = await _az_pass_age_gate(page)
+        if not html or _az_is_age_gate(page, html):
+            return {"error": "yas_kapisi: Amazon yetiskin icerik uyarisi gecilemedi"}
     # Engel kontrolü ASIN kontrolünden ÖNCE: doğrulama sayfası farklı bir URL'de
     # (/errors/validateCaptcha) açılınca eskiden "ASIN yok → not_found" deniyor ve
     # VPS ürünü ölü link diye ANINDA siliyordu.
