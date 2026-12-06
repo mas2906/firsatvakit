@@ -1,5 +1,6 @@
 """Scraper API: pending-jobs, webhook, dispatch mantığı, public API, health."""
 import asyncio
+import re
 import json
 import logging
 import os
@@ -270,12 +271,16 @@ def _is_oos(stock: str) -> bool:
 
 
 # Varsayılan 1: ilk "stok yok"ta sil. İstisnalar:
-#  amazon 3      — fiyat ve sepet düğmesi yoksa ürün bitmiş sayılır (2026-11-06 kullanıcı
+#  amazon 2      — fiyat ve sepet düğmesi yoksa ürün bitmiş sayılır (2026-11-06: 3, 2026-11-25 kullanıcı kararıyla 2; kullanıcı
 #                  isteği); fiyat gelince sayaç sıfırlanır
 #  hepsiburada 3 — aynı ürün dakikalar içinde satıcısız/satıcılı gidip geliyor
 #                  (#2322: 20:27 stok yok, 20:28 29.999 TL); fiyat gelince sayaç sıfırlanır
 #  beymen 3      — beymen_sync'in tasarımı; günlük liste eşitlemesi silineni geri ekliyor
-OOS_DELETE_AFTER = {"amazon": 3, "hepsiburada": 3, "beymen": 3}
+OOS_DELETE_AFTER = {"amazon": 2, "hepsiburada": 3, "beymen": 3}
+# 2026-12-06 (kullanıcı kararı): otomatik silme sunucudan kaldırıldı; ürünleri günde bir
+# firsatvakti-bakim skill'i (bakim_temizlik.py) siler. Sunucu yalnız sayar/işaretler
+# (oos_count, scraper_errors). Eski davranış için ortam değişkeni SERVER_AUTO_DELETE=1.
+SERVER_AUTO_DELETE = os.getenv("SERVER_AUTO_DELETE", "0") == "1"
 # Amazon'da iki "stok yok" sayımı arasında en az bu kadar saat olmalı (2026-11-07). Fiyatsız
 # ürün yeniden denemesi 3 sayımı ortalama 104 dakikaya sıkıştırıp 559 ürünü iki saatte sildi.
 OOS_MIN_GAP_HOURS = {"amazon": 24}
@@ -333,7 +338,11 @@ def _handle_out_of_stock(db, product_id: int, price: float, now: str):
     # 2026-10-31 kullanıcı isteği: stoğu olmayan ürün silinsin (eskiden 3 teyit).
     # Silme sınırı platforma göre OOS_DELETE_AFTER'da.
     limit = OOS_DELETE_AFTER.get(row["platform"] if row else "", 1)
-    if oos >= limit:
+    # Amazon'da hiç fiyatı olmamış ürün (ör. satışta olmayan varyant, başlığı boş "#numara" ürünler):
+    # 2 teyitte silinir (kullanıcı isteği 2026-11-17). 24 saatlik aralık kuralı geçerli.
+    if row and row["platform"] == "amazon" and not prev_s and not (price and price > 0):
+        limit = min(limit, 2)
+    if oos >= limit and SERVER_AUTO_DELETE:
         log.info(f"[webhook] 🗑 Ürün #{product_id} {oos} kez stok yok — siliniyor")
         from .admin import _delete_product_cascade
         _delete_product_cascade(db, product_id, "stok_yok")
@@ -481,20 +490,34 @@ async def _process_deal(db, product_id: int, price: float, prev_price_stable: fl
             log.warning(f"[webhook] Onaylı deal güncelleme bildirimi hatası: {e}")
 
     if not existing_deal:
+        # Triaj (2026-12-04): net sağlam fırsat otomatik yayınlanır; şüpheli ve "elle bak"
+        # fırsatlar için tek tek Telegram mesajı gitmez, günde 2 kez özet gelir (deal_triage.py).
+        triage_kind = None
         try:
-            pending_count = db.execute(
-                "SELECT COUNT(*) FROM deals WHERE status='pending'"
-            ).fetchone()[0]
-            prod_row = db.execute("SELECT * FROM products WHERE id=?", (product_id,)).fetchone()
-            if prod_row:
-                prod_dict = dict(prod_row)
-                prod_dict["deal_id"] = deal_id
-                prod_dict["cart_discount"] = bool(data.get("cart_discount"))
-                await notify_pending_approval(
-                    deal_id, prod_dict, price, old_price, round(pct, 1), pending_count
-                )
+            import deal_triage
+            tri = deal_triage.classify_deal(db, deal_id, product_id, price, pct, now)
+            triage_kind = tri.kind
+            log.info(f"[triaj] #{deal_id} {tri.kind} puan={tri.score} {tri.reason}")
+            if tri.kind == "auto":
+                await deal_triage.auto_approve(db, deal_id)
         except Exception as e:
-            log.warning(f"[webhook] Telegram bildirimi hatası: {e}")
+            log.warning(f"[triaj] #{deal_id} triaj hatası, eski akışa dönüldü: {e}")
+            triage_kind = None
+        if triage_kind != "auto":   # otomatik onaylananlar hariç her bekleyen fırsat için admin onay mesajı
+            try:
+                pending_count = db.execute(
+                    "SELECT COUNT(*) FROM deals WHERE status='pending'"
+                ).fetchone()[0]
+                prod_row = db.execute("SELECT * FROM products WHERE id=?", (product_id,)).fetchone()
+                if prod_row:
+                    prod_dict = dict(prod_row)
+                    prod_dict["deal_id"] = deal_id
+                    prod_dict["cart_discount"] = bool(data.get("cart_discount"))
+                    await notify_pending_approval(
+                        deal_id, prod_dict, price, old_price, round(pct, 1), pending_count
+                    )
+            except Exception as e:
+                log.warning(f"[webhook] Telegram bildirimi hatası: {e}")
 
         try:
             site_url = os.getenv("SITE_URL", "https://firsatvakti.com")
@@ -650,7 +673,7 @@ def _auto_delete_if_over_limit(db, product_id: int, platform: str, threshold: in
             "SELECT COUNT(*) as cnt FROM scraper_errors WHERE product_id=?", (product_id,)
         ).fetchone()
         count = row["cnt"] if row else 0
-        if count >= threshold:
+        if SERVER_AUTO_DELETE and count >= threshold:
             log.warning(f"[webhook] 🗑 Ürün #{product_id} ({platform}) {count} hata — otomatik siliniyor")
             from .admin import _delete_product_cascade
             _delete_product_cascade(db, product_id, "cok_hata")
@@ -664,6 +687,8 @@ def _delete_if_removed(db, product_id: int, platform: str, confirmations: int = 
     """Scraper ürünün satıştan kaldırıldığını (HTTP yönlendirmesiyle kategori/arama
     sayfasına gidiyor) son 14 günde en az iki kez gördüyse cascade sil. Tek sinyalle
     silinmez — bkz. eski yanlış-pozitif dead_url vakası."""
+    if not SERVER_AUTO_DELETE:
+        return False
     try:
         row = db.execute(
             "SELECT COUNT(*) as cnt FROM scraper_errors WHERE product_id=? AND error_msg LIKE 'kaldirildi%' "
@@ -679,20 +704,299 @@ def _delete_if_removed(db, product_id: int, platform: str, confirmations: int = 
     return False
 
 
+AMAZON_VARIANT_ADD_LIMIT = 25   # varyant ailesi başına en fazla bu kadar varyant ürün olur (Apple Watch 22 varyantlı)
+_AZ_CHILD_QS = "?th=1&psc=1"    # Amazon'a "bu varyant seçili gelsin" der; olmadan ana sayfa (fiyat aralığı) açılır
+
+
+def _az_child_url(asin: str) -> str:
+    return f"https://www.amazon.com.tr/dp/{asin}{_AZ_CHILD_QS}"
+
+
+def _requeue_product(db, product_id: int, url: str, priority: int = 0) -> None:
+    """Ürünü kuyruğa (yeniden) koyar; zaten bekliyorsa dokunmaz."""
+    row = db.execute("SELECT id FROM scan_queue WHERE product_id=? AND status IN ('pending','processing')",
+                     (product_id,)).fetchone()
+    if not row:
+        db.execute("INSERT INTO scan_queue(product_id, url, platform, status, priority, created_at) "
+                   "VALUES(?,?,?,'pending',?,?)", (product_id, url, "amazon", priority, now_str()))
+
+
+def _add_amazon_variants(db, product_id: int, variants, repoint: bool = True) -> tuple:
+    """Amazon varyant ailesinin ana sayfası (fiyat aralığı, renk/boyut seçilmemiş) geldiğinde:
+      1) ana ürüne varyant listesini yazar ("Diğer seçenekler"),
+      2) eklenen linki SOMUT BİR VARYANTA çevirir (kullanıcı isteği 2026-11-15): link zaten bir
+         varyantın ASIN'iyse `?th=1&psc=1` ile o varyant seçili açılır; ana (parent) ASIN ise
+         katalogda olmayan ilk stoklu varyanta yönlendirilir. Böylece ürün fiyat/başlık/görsel alır,
+      3) katalogda olmayan diğer varyantları ayrı ürün olarak ekler (toplam en fazla 10, priority 0,
+         `?th=1&psc=1` linkiyle — yoksa onlar da ana sayfaya düşerdi).
+    Dönüş: (eklenen ürün sayısı, ana ürün somut varyanta çevrildi mi)."""
+    if not isinstance(variants, list) or not variants:
+        return 0, False
+    import json as _json
+    import re
+    from scraper_router import enqueue_url
+    db.execute("UPDATE products SET variants=? WHERE id=?",
+               (_json.dumps(variants, ensure_ascii=False), product_id))
+    db.commit()
+    vs = [v for v in variants
+          if isinstance(v, dict) and re.fullmatch(r"[A-Z0-9]{10}", str(v.get("asin") or ""))]
+    all_asins = [v["asin"] for v in vs]
+    if not all_asins:
+        return 0, False
+    known = {r["asin_or_id"] for r in db.execute(
+        f"SELECT asin_or_id FROM products WHERE platform='amazon' AND asin_or_id IN ({','.join('?' * len(all_asins))})",
+        all_asins).fetchall()}
+
+    # ── 2) eklenen linki somut varyanta çevir ──
+    repointed = False
+    me = db.execute("SELECT asin_or_id, source_url FROM products WHERE id=?", (product_id,)).fetchone()
+    my_asin = (me["asin_or_id"] if me else None) or ""
+    my_url = (me["source_url"] if me else "") or ""
+    new_url = None
+    if repoint and my_asin in all_asins and "th=1" not in my_url:
+        new_url = _az_child_url(my_asin)                      # kendi ASIN'i varyant → seçili aç
+    elif repoint:
+        # ana (parent) ASIN ya da seçili halde yine aralık geldi: katalogda olmayan, stoklu ilk varyant
+        cand = [v for v in vs if v["asin"] != my_asin and v["asin"] not in known and v.get("available", True)]
+        cand.sort(key=lambda v: not v.get("current"))
+        if cand:
+            target = cand[0]["asin"]
+            new_url = _az_child_url(target)
+            try:
+                db.execute("UPDATE products SET asin_or_id=? WHERE id=?", (target, product_id))
+                known.add(target)
+            except Exception as e:
+                log.warning(f"[webhook] #{product_id} varyanta çevrilemedi: {e}")
+                new_url = None
+    if new_url and new_url != my_url:
+        try:
+            db.execute("UPDATE products SET source_url=? WHERE id=?", (new_url, product_id))
+            db.execute("UPDATE scan_queue SET url=? WHERE product_id=?", (new_url, product_id))
+            _requeue_product(db, product_id, new_url)
+            db.commit()
+            repointed = True
+            log.info(f"[webhook] #{product_id} varyant ana sayfası → somut varyant linki: {new_url}")
+        except Exception as e:
+            db.rollback()
+            log.warning(f"[webhook] #{product_id} link güncellenemedi: {e}")
+
+    # ── 3) diğer varyantları ekle ──
+    in_catalog = len([a for a in all_asins if a in known])
+    # Satışta olmayan (UNAVAILABLE) varyant eklenmez: yalnızca "Stok Yok" tarama yükü olurdu
+    unavailable = {v["asin"] for v in vs if v.get("available") is False}
+    # Aynı barkod kopyası olarak silinmiş ASIN'ler yeniden eklenmez
+    dup_deleted = set()
+    for r in db.execute("SELECT source_url FROM deleted_products WHERE platform='amazon' AND reason='ayni_barkod'").fetchall():
+        m = re.search(r"/dp/([A-Z0-9]{10})", r["source_url"] or "")
+        if m:
+            dup_deleted.add(m.group(1))
+    asins = [a for a in all_asins if a not in known and a not in unavailable and a not in dup_deleted]
+    added = 0
+    # Toplam sınır: katalogda zaten olan varyantlar da sayılır (yoksa ürün her gün
+    # tarandıkça 10'ar 10'ar eklenip 40 varyantlı aile 4 günde tamamen eklenirdi)
+    room = AMAZON_VARIANT_ADD_LIMIT - in_catalog
+    for asin in asins:
+        if added >= room:
+            break
+        try:
+            new_id = enqueue_url(db, f"https://www.amazon.com.tr/dp/{asin}", "amazon")
+            child = _az_child_url(asin)
+            db.execute("UPDATE products SET source_url=? WHERE id=? AND source_url NOT LIKE '%th=1%'",
+                       (child, new_id))
+            db.execute("UPDATE scan_queue SET priority=2, url=? WHERE product_id=? AND status='pending'",
+                       (child, new_id))
+            db.commit()
+            added += 1
+        except Exception as e:
+            db.rollback()
+            log.warning(f"[webhook] varyant eklenemedi {asin} (ana #{product_id}): {e}")
+    if added:
+        log.info(f"[webhook] #{product_id} varyant ana sayfası — {added} varyant ürün olarak eklendi")
+    return added, repointed
+
+
+PLATFORM_VARIANT_ADD_LIMIT = 10   # Trendyol/Hepsiburada/N11: aile başına en fazla bu kadar renk/model ürünü
+
+
+def _barcode_rank(db, pid: int) -> tuple:
+    """Aynı barkodlu kopyalardan hangisi kalır: önce yayındaki fırsatı olan, sonra fiyat
+    geçmişi en çok olan, eşitse eski (küçük id) ürün."""
+    live = db.execute("SELECT 1 FROM deals WHERE product_id=? AND status='approved' AND active=1 LIMIT 1",
+                      (pid,)).fetchone()
+    n = db.execute("SELECT COUNT(*) c FROM price_history WHERE product_id=?", (pid,)).fetchone()["c"]
+    return (1 if live else 0, n, -pid)
+
+
+def _dedupe_same_barcode(db, product_id: int, platform: str) -> bool:
+    """Aynı mağazada aynı barkod tek ürün olur (kullanıcı kararı 2026-11-27): geçmişi az olan
+    kopya silinir (sebep 'ayni_barkod'; silinen link bir daha varyant olarak eklenmez).
+    Farklı mağazalardaki eşlere dokunulmaz. Dönüş: taranan ürünün kendisi silindiyse True."""
+    if not SERVER_AUTO_DELETE:
+        return False
+    row = db.execute("SELECT barcode FROM products WHERE id=?", (product_id,)).fetchone()
+    bc = str((row["barcode"] if row else "") or "").strip()
+    if not re.fullmatch(r"\d{8,14}", bc):
+        return False
+    others = [r["id"] for r in db.execute(
+        "SELECT id FROM products WHERE platform=? AND barcode=? AND id<>?", (platform, bc, product_id)).fetchall()]
+    if not others:
+        return False
+    from .admin import _delete_product_cascade
+    ids = sorted([product_id] + others, key=lambda i: _barcode_rank(db, i), reverse=True)
+    keep = ids[0]
+    for pid in ids[1:]:
+        _delete_product_cascade(db, pid, "ayni_barkod")
+        log.info(f"[webhook] 🔁 #{pid} ({platform}) aynı barkod {bc} — #{keep} kaldı, kopya silindi")
+    return keep != product_id
+
+
+def _deleted_as_duplicate(db, platform: str, urls: list) -> set:
+    """Aynı barkod kopyası olarak silinmiş linkler (yeniden eklenmesin)."""
+    if not urls:
+        return set()
+    return {r["source_url"] for r in db.execute(
+        f"SELECT source_url FROM deleted_products WHERE platform=? AND reason='ayni_barkod' "
+        f"AND source_url IN ({','.join('?' * len(urls))})", [platform] + urls).fetchall()}
+
+
+def _add_platform_variants(db, product_id: int, platform: str, variants) -> int:
+    """Trendyol/Hepsiburada/N11: kendi linki olan renk/model varyantlarını (kind="product") ürün
+    olarak ekler. Beden/numara (kind="size") ürün OLMAZ, yalnız products.variants'ta durur ve
+    detay sayfasında listelenir (kullanıcı kararı 2026-11-17). Dönüş: eklenen ürün sayısı."""
+    if not isinstance(variants, list):
+        return 0
+    from scraper_router import enqueue_url, clean_tracking_params, is_valid_product_url
+    cands = []
+    for v in variants:
+        if not isinstance(v, dict) or v.get("kind") != "product" or v.get("current") or not v.get("url"):
+            continue
+        if v.get("available") is False:
+            continue          # satışta olmayan varyant yalnız tarama yükü olur
+        u = str(v["url"])
+        if is_valid_product_url(u, platform):
+            cands.append(clean_tracking_params(u, platform))
+    # Beden/numara (Trendyol, Hepsiburada; 2026-11-25 kullanıcı kararı): yalnız fiyatı ana ürünün
+    # fiyatından %1'den fazla FARKLI, satışta olan bedenler ayrı ürün olur → tek fırsat akışı.
+    # Hepsiburada: bedenin kendi SKU linki var. Trendyol: ana link + ?itemNumber=<beden>.
+    # N11 hariç (beden SKU'ları aynı kimliği taşıyor, fiyatı yalnız stoktaki bedende var).
+    size_cands = []
+    if platform in ("trendyol", "hepsiburada"):
+        me = db.execute("SELECT source_url FROM products WHERE id=?", (product_id,)).fetchone()
+        mp = db.execute("SELECT price_value FROM price_history WHERE product_id=? ORDER BY id DESC LIMIT 1",
+                        (product_id,)).fetchone()
+        my_url = (me["source_url"] if me else "") or ""
+        base_url = my_url.split("?")[0]
+        main_price = float(mp["price_value"]) if mp and mp["price_value"] else 0.0
+        # Karşılaştırma aynı listedeki seçili (current) varyantın fiyatıyla yapılır: Hepsiburada'da
+        # kaydedilen sepet fiyatı listedeki fiyattan farklı, geçmişle kıyaslamak her bedeni "farklı" gösterirdi
+        for v in variants:
+            if isinstance(v, dict) and v.get("current"):
+                try:
+                    if float(v.get("price") or 0) > 0:
+                        main_price = float(v["price"])
+                except (TypeError, ValueError):
+                    pass
+                break
+        # Trendyol: beden ürünü (itemNumber'lı link) kardeş bedenleri yeniden eklemez — ana ürünün
+        # kendi bedeni ?itemNumber'sız yaşadığından ikinci kopya oluşurdu
+        is_ty_child = platform == "trendyol" and "itemNumber=" in my_url
+        for v in variants:
+            if is_ty_child:
+                break
+            if not isinstance(v, dict) or v.get("kind") != "size" or v.get("current") or v.get("available") is False:
+                continue
+            try:
+                p = float(v.get("price") or 0)
+            except (TypeError, ValueError):
+                continue
+            if p <= 0 or not main_price or abs(p - main_price) / main_price <= 0.01:
+                continue
+            if platform == "trendyol":
+                if not v.get("item") or not base_url:
+                    continue
+                u = f"{base_url}?itemNumber={int(v['item'])}"
+            else:
+                u = str(v.get("url") or "")
+            if u and is_valid_product_url(u, platform):
+                if platform == "hepsiburada":
+                    # SKU zaten (başka linkle) ürünse kopya açma
+                    from scraper_router import extract_product_id
+                    sku = extract_product_id(u, platform)
+                    if sku and db.execute("SELECT 1 FROM products WHERE platform=? AND asin_or_id=? LIMIT 1",
+                                          (platform, sku)).fetchone():
+                        continue
+                size_cands.append(clean_tracking_params(u, platform))
+    if not cands and not size_cands:
+        return 0
+    allc = cands + size_cands
+    known = {r["source_url"] for r in db.execute(
+        f"SELECT source_url FROM products WHERE platform=? AND source_url IN ({','.join('?' * len(allc))})",
+        [platform] + allc).fetchall()}
+    dup_deleted = _deleted_as_duplicate(db, platform, allc)   # aynı barkod kopyası olarak silinmişler eklenmez
+    # Renk/model ve beden için ayrı sınırlar: her biri aile başına en fazla PLATFORM_VARIANT_ADD_LIMIT
+    room = PLATFORM_VARIANT_ADD_LIMIT - len([u for u in cands if u in known])
+    size_room = PLATFORM_VARIANT_ADD_LIMIT - len([u for u in size_cands if u in known])
+    added = 0
+    for u in cands + size_cands:
+        is_size = u in size_cands and u not in cands
+        if is_size:
+            if size_room <= 0:
+                continue
+        elif room <= 0:
+            continue
+        if u in known or u in dup_deleted:
+            continue
+        try:
+            new_id = enqueue_url(db, u, platform)
+            db.execute("UPDATE scan_queue SET priority=0 WHERE product_id=? AND status='pending'", (new_id,))
+            db.commit()
+            added += 1
+            if is_size:
+                size_room -= 1
+            else:
+                room -= 1
+        except Exception as e:
+            db.rollback()
+            log.warning(f"[webhook] varyant eklenemedi {platform} {u[:70]} (ana #{product_id}): {e}")
+    if added:
+        log.info(f"[webhook] #{product_id} ({platform}) {added} renk/model/beden varyantı ürün olarak eklendi")
+    return added
+
+
 async def _save_scraped_data_async(product_id, data, url, platform):
     # dead_url → ürün kalıcı olarak ölmüş, anında sil
     if data.get("error") == "dead_url":
         try:
             db = get_db()
-            log.warning(f"[webhook] ☠ Ürün #{product_id} ({platform}) dead_url — anında siliniyor")
-            from .admin import _delete_product_cascade
-            _delete_product_cascade(db, product_id, "olu_link")
+            if SERVER_AUTO_DELETE:
+                log.warning(f"[webhook] ☠ Ürün #{product_id} ({platform}) dead_url — anında siliniyor")
+                from .admin import _delete_product_cascade
+                _delete_product_cascade(db, product_id, "olu_link")
+            else:   # silmeyi bakım skill'i yapar; iz bırak
+                db.execute(
+                    "INSERT INTO scraper_errors(product_id,platform,url,error_msg,occurred_at) VALUES(?,?,?,?,?)",
+                    (product_id, platform, url, "dead_url: " + str(data.get("final_url") or "")[:120], now_str()))
+                db.commit()
         except Exception as e:
-            log.error(f"[webhook-bg] dead_url sil hatası #{product_id}: {e}")
+            log.error(f"[webhook-bg] dead_url işleme hatası #{product_id}: {e}")
         return
 
     try:
+        # Trendyol/Hepsiburada: sayfa beden varyantı seçiliyse başlığa bedeni ekle ("… (36-5)"),
+        # beden ürünleri listede/mesajda ayırt edilsin. Her taramada ham başlıktan hesaplanır (tekrar eklenmez).
+        if platform in ("trendyol", "hepsiburada") and data.get("title") and isinstance(data.get("variants"), list):
+            _cur = next((v for v in data["variants"] if isinstance(v, dict) and v.get("current")
+                         and v.get("kind") == "size" and v.get("label")), None)
+            if _cur and not str(data["title"]).rstrip().endswith(f"({_cur['label']})"):
+                data["title"] = f"{data['title']} ({_cur['label']})"[:300]
         await _save_scraped_data(product_id, data)
+        # Aynı mağazada aynı barkod tek ürün (2026-11-27): kopya silinir; taranan ürün silindiyse dur
+        if data.get("barcode"):
+            try:
+                if _dedupe_same_barcode(get_db(), product_id, platform):
+                    return
+            except Exception as e:
+                log.error(f"[webhook-bg] barkod tekilleştirme hatası #{product_id}: {e}")
         # Hata varsa scraper_errors tablosuna kaydet + 100 eşiği kontrolü
         # OOS (stok yok) durumu hata DEĞİL — error field yoksa loglanmaz
         err = data.get("error")
@@ -701,6 +1005,24 @@ async def _save_scraped_data_async(product_id, data, url, platform):
         # fiyatı alınamamış ürünü öncelikle yeniden denesin.
         if not err and not (data.get("price") and data.get("price") > 0) and not _is_oos(data.get("stock")):
             err = "bos_yanit: fiyat okunamadi"
+        if platform == "amazon" and str(err or "").startswith("fiyat_araligi"):
+            try:
+                _added, repointed = _add_amazon_variants(get_db(), product_id, data.get("variants"))
+                if repointed:
+                    err = None      # link somut varyanta çevrildi ve yeniden kuyruğa alındı: hata sayılmaz
+            except Exception as e:
+                log.error(f"[webhook-bg] varyant ekleme hatası #{product_id}: {e}")
+        elif platform == "amazon" and isinstance(data.get("variants"), list) and len(data["variants"]) >= 2:
+            # Normal (varyantı seçili) sayfa: kardeş varyantlar da ürün olarak eklensin (2026-11-15)
+            try:
+                _add_amazon_variants(get_db(), product_id, data["variants"], repoint=False)
+            except Exception as e:
+                log.error(f"[webhook-bg] varyant ekleme hatası #{product_id}: {e}")
+        if platform in ("trendyol", "hepsiburada", "n11") and isinstance(data.get("variants"), list):
+            try:
+                _add_platform_variants(get_db(), product_id, platform, data["variants"])
+            except Exception as e:
+                log.error(f"[webhook-bg] varyant ekleme hatası #{product_id}: {e}")
         if err and not _is_oos(data.get("stock")):
             try:
                 db = get_db()
@@ -802,6 +1124,11 @@ async def pending_jobs(request: Request):
     if paused:
         extra_conds.append(f"p.platform NOT IN ({','.join('?' * len(paused))})")
         extra_vals.extend(paused)
+    # Amazon işçisi Chrome eklentisi seçildiyse (settings.amazon_worker=extension) Ubuntu
+    # scraper'ı Amazon işi almaz; `both` ve varsayılan `scraper` davranışı değişmez.
+    mode_row = db.execute("SELECT value FROM settings WHERE key='amazon_worker'").fetchone()
+    if mode_row and mode_row["value"] == "extension":
+        extra_conds.append("p.platform != 'amazon'")
     extra_sql = "".join(f" AND {c}" for c in extra_conds)
     rows = db.execute(
         f"""SELECT sq.id AS sq_id, sq.product_id, sq.priority, p.source_url, p.platform, p.last_seen_at,
@@ -810,7 +1137,7 @@ async def pending_jobs(request: Request):
             FROM scan_queue sq
             JOIN products p ON p.id = sq.product_id
             WHERE sq.status = 'pending'{extra_sql}
-            ORDER BY sq.priority ASC, sq.created_at ASC
+            ORDER BY sq.priority ASC, CASE WHEN sq.priority < 0 THEN sq.created_at END DESC NULLS LAST, sq.created_at ASC
             LIMIT ?""",
         extra_vals + [limit]
     ).fetchall()
@@ -961,7 +1288,8 @@ async def scraper_monitor(request: Request):
     for p in platforms:
         # Son başarılı tarama — price_history değişmese bile last_seen_at güncellenir
         last_ok = db.execute(
-            "SELECT MAX(pr.last_seen_at) as t FROM products pr WHERE pr.platform=? AND pr.last_seen_at IS NOT NULL",
+            "SELECT MAX(pr.last_seen_at) as t FROM products pr WHERE pr.platform=? AND pr.last_seen_at IS NOT NULL "
+            "AND pr.title IS NOT NULL AND TRIM(pr.title) <> ''",   # başlıksız = henüz taranmamış yeni ürün
             (p,)
         ).fetchone()
         last_ok_time = (last_ok["t"] if last_ok else None)
@@ -994,10 +1322,18 @@ async def scraper_monitor(request: Request):
             (p,)
         ).fetchone()
 
+        # Öncelikli iş sayısı (fırsat / dipte / takip: priority <= 1)
+        prio = db.execute(
+            "SELECT COUNT(*) as cnt FROM scan_queue sq "
+            "JOIN products p3 ON p3.id=sq.product_id WHERE p3.platform=? AND sq.status='pending' "
+            "AND sq.priority <= 1",
+            (p,)
+        ).fetchone()
+
         # Son 10 dakikada kaç ürün başarıyla tarandı (tarama/dk)
         rate_10m = db.execute(
             "SELECT COUNT(*) as cnt FROM products pr WHERE pr.platform=? "
-            "AND pr.last_seen_at IS NOT NULL "
+            "AND pr.last_seen_at IS NOT NULL AND pr.title IS NOT NULL AND TRIM(pr.title) <> '' "
             "AND pr.last_seen_at::timestamp >= NOW() - INTERVAL '10 minutes'",
             (p,)
         ).fetchone()
@@ -1007,15 +1343,24 @@ async def scraper_monitor(request: Request):
             "errors_30m": errors_30m["cnt"] if errors_30m else 0,
             "block_errors_30m": block_30m["cnt"] if block_30m else 0,
             "queue_pending": queue["cnt"] if queue else 0,
+            "queue_priority": prio["cnt"] if prio else 0,
             "scan_rate_10m": round((rate_10m["cnt"] if rate_10m else 0) / 10, 1),
             "paused": p in paused,
             "hold_until": holds.get(p),     # engel askısı bitişi (epoch) — yoksa None
         }
 
     # Genel alive durumu: herhangi bir platformda son 30 dakikada başarılı tarama var mı
+    # price_history'ye yalnız fiyat DEĞİŞİNCE satır yazılır; fiyatı aynı kalan başarılı taramalar
+    # (eklenti dahil) görünmezdi ve panel "Durdu" diyordu. last_seen_at her başarılı taramada güncellenir.
     any_alive = db.execute(
-        "SELECT COUNT(*) as cnt FROM price_history WHERE scraped_at::timestamp >= NOW() - INTERVAL '30 minutes'"
+        "SELECT COUNT(*) as cnt FROM (SELECT 1 FROM products WHERE last_seen_at IS NOT NULL "
+        "AND title IS NOT NULL AND TRIM(title) <> '' AND last_seen_at::timestamp >= NOW() - INTERVAL '30 minutes' LIMIT 1) x"
     ).fetchone()
+    try:
+        from routers.ext_worker import ext_snapshot
+        ext_info = ext_snapshot(db)
+    except Exception:
+        ext_info = None
 
     # Son 20 başarılı tarama (aktivite akışı) — platform başına en fazla 5 satır
     # garantilenir (ROW_NUMBER ile), yoksa yüksek hacimli platformlar (ör.
@@ -1028,6 +1373,8 @@ async def scraper_monitor(request: Request):
     # bir sort'a yol açıyordu) değil, en yeni 3000 satıra uygulanır. 3000,
     # en düşük hacimli platformun (trendyol) derinliğinin (~230) kat kat
     # üzerinde güvenli bir marj.
+    # 2026-11-17: başlıksız ürün (yeni eklenmiş, henüz taranmamış; enqueue last_seen_at'ı doldurur)
+    # akışta "AMAZON #97068" diye görünüyordu — başlığı olanlar listelenir.
     # 2026-10-31: price_history yerine products.last_seen_at — price_history'e
     # yalnızca fiyat DEĞİŞİNCE satır yazılıyor, fiyatı aynı kalan başarılı
     # taramalar listede hiç görünmüyordu. last_seen_at her başarılı taramada
@@ -1041,6 +1388,7 @@ async def scraper_monitor(request: Request):
                    ROW_NUMBER() OVER (PARTITION BY p.platform ORDER BY p.last_seen_at DESC) AS rn
             FROM (SELECT id, title, platform, last_seen_at FROM products
                   WHERE last_seen_at IS NOT NULL AND platform <> 'beymen'
+                    AND title IS NOT NULL AND TRIM(title) <> ''
                   ORDER BY last_seen_at DESC LIMIT 400) p
         ) r
         WHERE r.rn <= 5
@@ -1100,6 +1448,7 @@ async def scraper_monitor(request: Request):
 
     result["_meta"] = {
         "alive": (any_alive["cnt"] > 0) if any_alive else False,
+        "extension": ext_info,
         "checked_at": now_str(),
         "recent_ok": [
             {

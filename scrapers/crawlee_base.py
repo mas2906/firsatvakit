@@ -210,8 +210,9 @@ def drop_session(platform: str) -> None:
 # DİKKAT: Trendyol geçmişte 2-5.5sn + concurrency=6'da ban vermişti; engel
 # gelirse record_failure() aralığı yine 4 katına kadar genişletir (güvenlik ağı).
 RL: dict[str, RateLimiter] = {
-    "trendyol":    RateLimiter(2.0, 4.0),
-    "n11":         RateLimiter(2.0, 4.0),
+    # 2026-11-27 (kullanıcı isteği: "süreleri azalt"): TY/N11/HB 2-4 → 1-2sn, işçi sayısı aynı.
+    "trendyol":    RateLimiter(1.0, 2.0),
+    "n11":         RateLimiter(1.0, 2.0),
     # Amazon istisna (2026-11-01): 2-4sn'de birkaç saat sonra IP'ye engel ara
     # sayfası gösterip 9 saat bırakmadı. İhtiyaç saatte ~40 ürün; 15-30sn ile
     # saatte ~150'ye kadar çıkılabiliyor (ihtiyacın 3-4 katı).
@@ -230,8 +231,14 @@ RL: dict[str, RateLimiter] = {
     # engelde 120sn askı + adaptif yavaşlama (RateLimiter.record_failure).
     # 2026-11-07 (kullanıcı kararı): 2-4 → 25-35sn, saatte en fazla ~120 sayfa. Tarayıcı
     # yeniden kullanılınca saatte 640 sayfaya çıkıldı, 2.542 başarıdan sonra engel geldi.
-    "amazon":      RateLimiter(25.0, 35.0),
-    "hepsiburada": RateLimiter(2.0, 4.0),
+    # 2026-11-13 (kullanıcı kararı): kademeli artış — 1. basamak 8-12sn + 2 işçi. Engel oranı
+    # düşük kalırsa sırayla 5-8sn / 3 işçi, sonra 2-4sn denenir; engel gelirse bir geri dönülür.
+    # 2026-11-13 gece (kullanıcı isteği): biraz hızlandırıldı 8-12 → 6-9sn, 2 → 3 işçi.
+    # 8-12sn'de 15-17 arası saatte 245-315 ürün engelsiz alındı; engel dalgaları 17/21/22'de geldi.
+    # 2026-11-13 gece (kullanıcı kararı): VPN ile çalışıldığı için IP engeli riski yok → 2-4sn
+    # (diğer platformlarla aynı), 6 işçi. Engel gelirse bir basamak geri dönülür (6-9sn / 3 işçi).
+    "amazon":      RateLimiter(25.0, 45.0),  # 2026-11-15: engel sonrası yavaş, rastgele aralık
+    "hepsiburada": RateLimiter(1.0, 2.0),
     "karaca":      RateLimiter(2.0, 4.0),
 }
 
@@ -243,14 +250,16 @@ _COOLDOWN_S = 120
 # Amazon engel ara sayfası ("Alışverişe devam etmek için tıklayın") gösterince
 # 2 dk sonra aynı hızla dönmek engeli saatlerce uzatıyordu (2026-11-01: 03-12
 # arası saatte 1-16 başarı). Engel gelince uzun süre geri çekil.
-_COOLDOWN_BY_KEY: dict[str, int] = {}  # 2026-11-05: Amazon özel askısı kaldırıldı (kullanıcı kararı)
+_COOLDOWN_BY_KEY: dict[str, int] = {"amazon_pw": 1800}  # 2026-11-15: 3dk→30dk;  # 2026-11-13: sabit kısa askı (artan askı kaldırıldı)
 # Amazon'da araya giren tek başarı seriyi sıfırladığı için 4 ardışık engel geç
 # doluyordu (2026-11-05: 5 istekte 4 engel). 2 ardışık engelde geri çekil.
-_STREAK_LIMIT_BY_KEY: dict[str, int] = {"amazon_pw": 2}  # 2026-11-07: geri açıldı (kullanıcı kararı)
+_STREAK_LIMIT_BY_KEY: dict[str, int] = {"amazon_pw": 2}  # 2026-11-15: 3→2; ardışık engel
 # Engel sürdükçe deneme seyrekleşir, başarı gelince başa döner. Durum diske yazılır:
 # yeniden başlatma askıyı sıfırlıyordu (2026-11-05 14:39 bilgisayar açılışı).
 # 2026-11-07: Amazon'da geri açıldı; 120sn askıyla engelin üstüne saatte ~100 istek gidiyordu.
-_ESCALATING_COOLDOWNS: dict[str, tuple] = {"amazon_pw": (900, 1800, 3600, 7200, 14400, 21600)}
+# 2026-11-13: Amazon için artan askı (15dk→6sa) kaldırıldı: askı sonrası tek istekte gelen
+# tek ara sayfa bir üst seviyeyi tetikleyip 6 saate çıkıyordu (11-12: 1 istekle 6sa askı).
+_ESCALATING_COOLDOWNS: dict[str, tuple] = {}
 _ESCALATION: dict[str, int] = {}
 _CB_STATE_FILE = os.path.join(
     os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
@@ -376,6 +385,10 @@ def price_filter(data: Optional[dict], price_only: bool, cached_image: Optional[
     # (ör. Amazon "Stokta sadece 2 adet" yazısını kaldırınca) — 2026-11-07
     if "stock_qty" in data:
         out["stock_qty"] = data["stock_qty"]
+    # Varyant listesi (Amazon renk/model) aynı sayfadan, ek istek olmadan gelir. Eskiden
+    # fiyat taramasında atılıyordu; bu yüzden hiçbir Amazon ürününde kayıtlı değildi. 2026-11-14
+    if data.get("variants"):
+        out["variants"] = data["variants"]
     if cached_image:
         out["image_url"] = cached_image
     return out
@@ -542,6 +555,13 @@ _GLOBAL_PW_SEM = asyncio.Semaphore(10)  # 2026-11-06: 8→10 (Amazon 6 + Trendyo
 # yenilenir — Camoufox parmak izi tarayıcı açılışında üretildiği için böylece
 # parmak izi de dönüşümlü değişir.
 _PW_RETIRE_AFTER = 40
+# 2026-11-14 (kullanıcı isteği): Amazon'da her ürün yeni oturum yerine 20 ürün
+# aynı oturumda (çerezler korunur), sonra yeni oturum. Hata/engelde hemen yenilenir.
+_SESSION_REUSE = {"amazon": 20}
+# Parmak izi çeşitlendirme kapalı. 2026-11-15 (kullanıcı isteği): Amazon artık
+# Camoufox'ta çalışmaz; sade Playwright Chromium kullanır (sahte OS/ekran yok).
+_FP_DIVERSE: set = set()
+_PLAIN_BROWSER = {"amazon"}
 # amazon: handler önce ana sayfaya ısınma ziyareti yapar, sonra ürünü açar.
 _SELF_NAVIGATING = {"trendyol", "n11", "amazon"}
 
@@ -552,6 +572,8 @@ class _BrowserSlot:
         self.pages = 0
         self.inflight = 0
         self.retired = False
+        self.ctx = None       # paylaşılan oturum (yalnız _SESSION_REUSE platformları)
+        self.ctx_uses = 0
 
 
 # Platform başına tarayıcı HAVUZU, her tarayıcıda aynı anda tek sayfa: tek
@@ -562,6 +584,10 @@ _PERSIST: dict[str, list[_BrowserSlot]] = {}
 _PERSIST_LOCKS: dict[str, asyncio.Lock] = {}
 _PW_START_LOCK = asyncio.Lock()
 _PLAYWRIGHT = None
+
+
+def _ctx_kw(platform: str) -> dict:
+    return {"locale": "tr-TR"} if platform in _PLAIN_BROWSER else {}
 
 
 async def _close_quietly(obj) -> None:
@@ -586,10 +612,23 @@ async def _acquire_browser(platform: str) -> _BrowserSlot:
                 asyncio.create_task(_close_quietly(s.browser))
         slot = next((s for s in pool if s.inflight == 0), None)
         if slot is None:
-            browser = await _camoufox_new_browser(
-                _PLAYWRIGHT, headless=True, os=["windows"], locale="tr-TR",
-                humanize=True, block_webrtc=True,
-            )
+            kw = dict(headless=True, os=["windows"], locale="tr-TR",
+                      humanize=True, block_webrtc=True)
+            if platform in _PLAIN_BROWSER:
+                browser = await _PLAYWRIGHT.chromium.launch(headless=True)
+                slot = _BrowserSlot(browser)
+                pool.append(slot)
+                log.info(f"[pw/{platform}] sade Chromium açıldı (havuz={len(pool)})")
+                slot.pages += 1
+                slot.inflight += 1
+                return slot
+            if platform in _FP_DIVERSE:
+                # Her yeni tarayıcı farklı işletim sistemi + ekran boyutu profiliyle açılır
+                import random as _rnd
+                kw["os"] = [_rnd.choice(["windows", "windows", "macos", "linux"])]
+                kw["window"] = _rnd.choice([(1920, 1080), (1536, 864), (1440, 900),
+                                            (1366, 768), (1600, 900), (1280, 800)])
+            browser = await _camoufox_new_browser(_PLAYWRIGHT, **kw)
             slot = _BrowserSlot(browser)
             pool.append(slot)
             log.info(f"[pw/{platform}] yeni Camoufox tarayıcısı açıldı (havuz={len(pool)})")
@@ -605,8 +644,22 @@ def _release_browser(slot: _BrowserSlot) -> None:
 async def _persistent_pw_scrape(url: str, platform: str, page_handler) -> dict:
     slot = await _acquire_browser(platform)
     ctx = None
+    page = None
+    reuse = _SESSION_REUSE.get(platform, 0)
+    ok = False
     try:
-        ctx = await slot.browser.new_context()
+        if reuse:
+            # Oturum paylaşımı: aynı context (çerez) `reuse` ürün boyunca kullanılır
+            if slot.ctx is not None and slot.ctx_uses >= reuse:
+                await _close_quietly(slot.ctx)
+                slot.ctx = None
+            if slot.ctx is None:
+                slot.ctx = await slot.browser.new_context(**_ctx_kw(platform))
+                slot.ctx_uses = 0
+            slot.ctx_uses += 1
+            ctx = slot.ctx
+        else:
+            ctx = await slot.browser.new_context(**_ctx_kw(platform))
         page = await ctx.new_page()
         await page.route("**/*", _block_route)
         # Trendyol/N11 handler'ları XHR dinleyicisini takıp sayfayı KENDİLERİ
@@ -619,9 +672,18 @@ async def _persistent_pw_scrape(url: str, platform: str, page_handler) -> dict:
                 return {}
             if not PRICE_ONLY.get():
                 await _human_interact(page)
-        return await page_handler(page, url) or {}
+        res = await page_handler(page, url) or {}
+        ok = bool(res) and not res.get("error")
+        return res
     finally:
-        if ctx is not None:
+        if reuse:
+            if page is not None:
+                await _close_quietly(page)
+            # Hata/engel/boş sonuçta oturum hemen yenilensin
+            if not ok and slot.ctx is not None:
+                await _close_quietly(slot.ctx)
+                slot.ctx = None
+        elif ctx is not None:
             await _close_quietly(ctx)
         _release_browser(slot)
 
@@ -742,6 +804,9 @@ def _pw_finish(platform: str, cb_key: str, result: dict) -> Optional[dict]:
                     f"engelden önceki başarı={_OK_SINCE_BLOCK.get(platform, 0)}")
         _OK_SINCE_BLOCK[platform] = 0
         cb_fail(cb_key)
+        # 2026-11-14 (kullanıcı: "Amazon Trendyol gibi olsun"): Amazon'da da engelde istek
+        # aralığı genişler, Trendyol ile aynı. 2026-11-13'te kapatılmıştı (engel dalgasında
+        # aralık toparlanamıyordu); başarı gelince aralık yine daralır.
         if platform in RL:
             RL[platform].record_failure()
         return result

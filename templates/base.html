@@ -13,11 +13,16 @@
   <meta property="og:type" content="{{ meta.og_type if meta and meta.og_type else 'website' }}">
   <meta property="og:site_name" content="FırsatVakti">
   <meta property="og:url" content="{{ self.canonical() | trim }}">
-  {% if meta and meta.og_image %}<meta property="og:image" content="{{ meta.og_image }}">{% endif %}
-  <meta name="twitter:card" content="{{ 'summary_large_image' if meta and meta.og_image else 'summary' }}">
+  {# 2026-11-29 rapor bulgusu: homepage, /dipte, /blog listesi gibi sayfalarda meta.og_image
+     hiç dolu değildi, bu yüzden og:image/twitter:image etiketi tamamen eksikti — WhatsApp/
+     Telegram/Facebook paylaşımında görsel önizleme çıkmıyordu. Site logosu (zaten /go/
+     yönlendirmesindeki bot-önizleme kodunda aynı şekilde kullanılıyor) varsayılan olarak
+     eklendi; ürün/fırsat/karşılaştırma gibi kendi görseli olan sayfalarda hâlâ o görsel kullanılır. #}
+  <meta property="og:image" content="{{ meta.og_image if meta and meta.og_image else 'https://firsatvakti.com/static/img/logo.svg' }}">
+  <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="{% block twitter_title %}{{ self.title() | trim }}{% endblock %}">
   <meta name="twitter:description" content="{{ self.description() | trim }}">
-  {% if meta and meta.og_image %}<meta name="twitter:image" content="{{ meta.og_image }}">{% endif %}
+  <meta name="twitter:image" content="{{ meta.og_image if meta and meta.og_image else 'https://firsatvakti.com/static/img/logo.svg' }}">
   <link rel="icon" type="image/svg+xml" href="/static/img/favicon.svg">
   <meta name="theme-color" content="#f4501c">
   <script type="application/ld+json">
@@ -312,7 +317,7 @@
     .fv-hdeal { background: var(--fv-card); border: 1px solid var(--fv-line); border-radius: 16px; overflow: hidden; box-shadow: 0 1px 3px rgba(21,21,28,.06), 0 4px 16px rgba(21,21,28,.04); }
     .fv-hslide[hidden] { display: none; }
     .fv-hvis { position: relative; aspect-ratio: 4 / 3; background: #fff; display: grid; place-items: center; }
-    .fv-hvis img { max-width: 78%; max-height: 88%; object-fit: contain; }
+    .fv-hvis img { max-width: 70%; max-height: 80%; object-fit: contain; }
     .fv-hrank { position: absolute; left: 12px; top: 12px; padding: 5px 10px; border-radius: 999px; background: #15151c; color: #fff; font-size: 12px; font-weight: 700; }
     .fv-hinfo { padding: 16px 18px 12px; display: flex; flex-direction: column; gap: 8px; }
     .fv-htitle { font-weight: 700; font-size: 17px; line-height: 1.35; color: var(--fv-ink); text-decoration: none; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
@@ -352,7 +357,7 @@
     [data-theme="dark"] .fv-card { box-shadow: 0 1px 3px rgba(0,0,0,.25), 0 4px 16px rgba(0,0,0,.18); }
     .fv-card.oos { opacity: .6; }
     .fv-img { position: relative; aspect-ratio: 1 / 1; background: #ffffff; display: grid; place-items: center; border-bottom: 1px solid var(--fv-line); }
-    .fv-img img { max-width: 82%; max-height: 82%; object-fit: contain; }
+    .fv-img img { max-width: 74%; max-height: 74%; object-fit: contain; }
     .fv-btop { position: absolute; left: 8px; top: 8px; max-width: calc(100% - 66px); padding: 4px 8px; border-radius: 6px; font-size: 11px; font-weight: 700; line-height: 1.25; }
     .fv-btop.low { background: var(--fv-mid-bg); color: var(--fv-mid-fg); }
     .fv-btop.cheap { background: var(--fv-cheap-bg); color: var(--fv-cheap-fg); }
@@ -490,7 +495,7 @@
     .fv-rows > li + li .fv-rowi, .fv-rows > .fv-rowi + .fv-rowi { border-top: 1px solid var(--fv-line); }
     .fv-rowi.hl { background: var(--fv-mid-bg); border-radius: 10px; padding: 12px; margin: 4px 0; border-top: 0 !important; }
     .fv-thumb { width: 64px; height: 64px; flex: 0 0 64px; border-radius: 10px; background: #fff; border: 1px solid var(--fv-line); display: grid; place-items: center; overflow: hidden; }
-    .fv-thumb img { max-width: 88%; max-height: 88%; object-fit: contain; }
+    .fv-thumb img { max-width: 82%; max-height: 82%; object-fit: contain; }
     .fv-thumb.sm { width: 48px; height: 48px; flex-basis: 48px; }
     .fv-grow { flex: 1 1 220px; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
     .fv-rtitle { font-size: 14px; font-weight: 700; color: var(--fv-ink); text-decoration: none; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
@@ -503,7 +508,7 @@
     /* Ürün / fırsat detay sayfası */
     .fv-detail { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 24px; align-items: start; }
     .fv-detail-img { position: sticky; top: 84px; aspect-ratio: 1 / 1; background: #fff; border: 1px solid var(--fv-line); border-radius: 16px; display: grid; place-items: center; overflow: hidden; }
-    .fv-detail-img img { max-width: 84%; max-height: 84%; object-fit: contain; }
+    .fv-detail-img img { max-width: 76%; max-height: 76%; object-fit: contain; }
     .fv-detail-img .fv-score { width: 64px; height: 64px; right: 14px; top: 14px; }
     .fv-detail-img .fv-score b { font-size: 22px; }
     .fv-detail h1 { margin: 10px 0 0; font-size: clamp(19px, 2.4vw, 24px); font-weight: 800; line-height: 1.35; color: var(--fv-ink); letter-spacing: -.2px; }
@@ -635,7 +640,15 @@
     @media (prefers-reduced-motion: reduce) { .fv-card { transition: none; } .fv-card:hover { transform: none; } }
     @media (max-width: 640px) {
       .fv-strip { display: none; }   /* mobilde logolu başlık en üstte */
-      .fv-search { order: 10; flex-basis: 100%; max-width: none; }
+      /* Üst çubuk: 1. satır logo + simgeler, 2. satır tam genişlikte arama (eskiden tek satırda
+         kalıp arama kutusu ve kullanıcı simgesi ekranın sağına taşıyordu) */
+      nav { height: auto; padding: 8px 14px 10px; }
+      .nav-inner { flex-wrap: wrap; gap: 8px 8px; }
+      .logo img { height: 38px !important; }
+      .nav-links { margin-left: auto; flex-wrap: nowrap; gap: 4px; }
+      .nav-links .btn-add, .nav-links .nav-ghost { display: none; }   /* Link Ekle alt menüde var */
+      .fv-iconbtn { width: 38px; height: 38px; }
+      .fv-search { order: 10; flex: 1 1 100%; width: 100%; max-width: none; height: 40px; }
       .fv-hero-grid { padding: 20px 0 24px; gap: 20px; }
       .fv-hsearch { display: none; }   /* üstteki arama kutusu zaten görünür */
       .fv-hero-desc { font-size: 14px; }
@@ -697,7 +710,7 @@
     <!-- ARAMA -->
     <form class="fv-search" action="/search" method="get" role="search" id="navSearch">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" style="color:var(--fv-sub);flex:0 0 auto;"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-      <input type="search" name="q" value="{{ q|default('') }}" placeholder="Ürün, marka veya mağaza ara" aria-label="Ürün, marka veya mağaza ara">
+      <input type="search" name="q" value="{{ q|default('') }}" placeholder="Ürün ara ya da ürün linkini yapıştır" aria-label="Ürün, marka veya mağaza ara ya da ürün linkini yapıştır">
     </form>
 
     <div class="nav-links">
@@ -847,6 +860,25 @@ function toggleTheme() {
         f.appendChild(inp);
       }
     });
+  });
+})();
+</script>
+<script>
+// 2026-12-04: arama kutusuna ürün linki yapıştırılırsa ürün doğrudan eklenir (/submit), arama yapılmaz.
+(function () {
+  var f = document.getElementById('navSearch');
+  if (!f) return;
+  var inp = f.querySelector('input[name="q"]');
+  f.addEventListener('submit', function () {
+    var v = (inp.value || '').trim();
+    if (!/https?:\/\/\S+/i.test(v)) return;
+    inp.name = 'url';
+    f.method = 'post';
+    f.action = '/submit';
+    var h = document.createElement('input');
+    h.type = 'hidden'; h.name = 'csrf_token';
+    h.value = '{{ request.state.csrf_token or request.cookies.get("csrftoken", "") }}';
+    f.appendChild(h);
   });
 })();
 </script>

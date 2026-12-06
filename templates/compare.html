@@ -1,6 +1,37 @@
 {% extends "base.html" %}
 {% block title %}{{ meta.title }}{% endblock %}
 
+{% block extra_head %}
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "ItemList",
+  "name": {{ (comparison.group.name ~ ' Fiyat Karşılaştırma') | tojson }},
+  "itemListElement": [
+    {% for p in comparison.products %}
+    {
+      "@type": "ListItem",
+      "position": {{ loop.index }},
+      "item": {
+        "@type": "Product",
+        "name": {{ (p.title or comparison.group.name) | tojson }}
+        {%- if p.image_url %},"image": {{ p.image_url | tojson }}{% endif %}
+        {%- if p.current_price %},"offers": {
+          "@type": "Offer",
+          "url": "https://firsatvakti.com/compare/{{ comparison.group.id }}",
+          "priceCurrency": "TRY",
+          "price": "{{ '%.2f'|format(p.current_price) }}",
+          "availability": "https://schema.org/InStock",
+          "seller": {"@type": "Organization", "name": {{ p.platform|title | tojson }}}
+        }{% endif %}
+      }
+    }{% if not loop.last %},{% endif %}
+    {% endfor %}
+  ]
+}
+</script>
+{% endblock %}
+
 {% block content %}
 <div class="fv-w-lg">
   <div class="fv-crumbs" role="navigation" aria-label="Sayfa yolu">
@@ -13,7 +44,11 @@
     {% endif %}
     <div style="min-width:0;flex:1;">
       <h1>{{ comparison.group.name|truncate(90) }}</h1>
+      {% if comparison.platform_count >= 2 %}
       <p>{{ comparison.platform_count }} mağazada fiyat karşılaştırması</p>
+      {% else %}
+      <p>Fiyat geçmişi — karşılaştırma için henüz yeterli mağaza yok</p>
+      {% endif %}
     </div>
   </div>
 

@@ -1,0 +1,7 @@
+{# Ortak ürün açıklaması. Gerekli: it (deal veya product) #}
+{% if it.description %}
+<section class="fv-panel">
+  <h2>Ürün açıklaması</h2>
+  <p style="white-space:pre-line;">{{ it.description }}</p>
+</section>
+{% endif %}

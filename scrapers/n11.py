@@ -277,6 +277,11 @@ def _n11_parse_model(html: str, target_cid: Optional[int] = None) -> Optional[di
 
 
 def _n11_parse_html(html: str, cid: Optional[int] = None) -> Optional[dict]:
+    from scrapers.variants import attach
+    return attach(_n11_parse_html_core(html, cid), html, "n11")
+
+
+def _n11_parse_html_core(html: str, cid: Optional[int] = None) -> Optional[dict]:
     model_result = _n11_parse_model(html, target_cid=cid)
     if model_result:
         return model_result

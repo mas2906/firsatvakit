@@ -4,9 +4,8 @@
 {% set max_p = prices|max %}
 {% set avg_p = (prices|sum) / (prices|length) %}
 {% set current_p = prices[-1] %}
-{% set recent = history[::-1][:8] %}
 <section class="fv-panel ph-card">
-  <h2>Fiyat geçmişi <small>{{ history|length }} fiyat ölçümü</small></h2>
+  <h2>Fiyat geçmişi <small>{{ history|length }} fiyat değişimi</small></h2>
 
   <dl class="fv-kv ph-stats" style="grid-template-columns:repeat(4,minmax(0,1fr));margin-bottom:16px;">
     <div><dt>Güncel</dt><dd style="color:var(--fv-accent);">{{ current_p|price_tr }} TL</dd></div>
@@ -15,37 +14,32 @@
     <div><dt>En yüksek</dt><dd class="bad">{{ max_p|price_tr }} TL</dd></div>
   </dl>
 
-  <div class="ph-grid" style="display:grid;grid-template-columns:1fr 150px;gap:16px;">
+  <div id="ph-range" role="group" aria-label="Grafik aralığı" style="display:flex;gap:6px;margin-bottom:10px;">
+    <button type="button" class="fv-btn sm ghost" data-days="7">7 gün</button>
+    <button type="button" class="fv-btn sm ghost" data-days="30">30 gün</button>
+    <button type="button" class="fv-btn sm ghost" data-days="90">90 gün</button>
+    <button type="button" class="fv-btn sm ghost" data-days="0">Tümü</button>
+  </div>
+
+  <div class="ph-grid" style="display:grid;grid-template-columns:1fr 168px;gap:16px;">
     <!-- Grafik -->
-    <div style="position:relative;height:240px;background:var(--fv-soft);border-radius:10px;" id="ph-wrap">
+    <div style="position:relative;height:260px;background:var(--fv-soft);border-radius:10px;" id="ph-wrap">
       <svg id="ph-svg" width="100%" height="100%" role="img"
            aria-label="Fiyat geçmişi: güncel {{ current_p|price_tr }} TL, en düşük {{ min_p|price_tr }} TL, en yüksek {{ max_p|price_tr }} TL"></svg>
       <div id="ph-tip" style="display:none;position:absolute;background:var(--fv-ink);color:var(--fv-card);font-size:12px;padding:6px 10px;border-radius:8px;pointer-events:none;white-space:nowrap;z-index:10;box-shadow:0 4px 14px rgba(0,0,0,.22);"></div>
     </div>
 
-    <!-- Son fiyatlar listesi -->
-    <div style="display:flex;flex-direction:column;">
-      {% for h in recent %}
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;padding:6px 0;{% if not loop.last %}border-bottom:1px solid var(--fv-line);{% endif %}font-size:11px;">
-        <span style="color:var(--fv-sub);white-space:nowrap;">{{ h.scraped_at[8:10] }}.{{ h.scraped_at[5:7] }}</span>
-        <span style="font-weight:700;color:var(--fv-ink);display:inline-flex;align-items:center;gap:3px;white-space:nowrap;">
-          {% if not loop.last %}
-            {% set older = recent[loop.index] %}
-            {% if h.price_value < older.price_value %}<span style="color:#16a34a;">↓</span>
-            {% elif h.price_value > older.price_value %}<span style="color:#dc2626;">↑</span>{% endif %}
-          {% endif %}
-          {{ h.price_value|price_tr }}
-        </span>
-      </div>
-      {% endfor %}
-    </div>
+    <!-- Son fiyatlar listesi (gün başına tek satır; JS doldurur) -->
+    <div id="ph-recent" style="display:flex;flex-direction:column;max-height:260px;overflow:auto;"></div>
   </div>
+  <p class="fv-muted" style="font-size:11px;margin:10px 0 0;">Grafik günün son fiyatını gösterir. Yeşil nokta en düşük, kırmızı nokta en yüksek günlük fiyattır; üzerine gelince o günün aralığı görünür.</p>
 </section>
 
 <style>
 @media (max-width: 700px) {
   .ph-grid { grid-template-columns: 1fr !important; }
   .ph-stats { grid-template-columns: repeat(2,minmax(0,1fr)) !important; }
+  #ph-recent { max-height: none !important; }
 }
 </style>
 
@@ -54,89 +48,159 @@
   var raw = [{% for h in history %}{p:{{ "%.2f"|format(h.price_value) }},t:{{ (h.scraped_at ~ (' 00:00:00' if h.scraped_at|length <= 10 else ''))|replace(' ','T')|tojson }}}{% if not loop.last %},{% endif %}{% endfor %}];
   if (raw.length < 2) return;
 
-  var minP = {{ "%.2f"|format(min_p) }}, maxP = {{ "%.2f"|format(max_p) }};
-  var minIdx = 0, maxIdx = 0;
-  raw.forEach(function(d,i){ if (d.p === minP) minIdx = i; if (d.p === maxP) maxIdx = i; });
-  var lastIdx = raw.length - 1;
+  var allRaw = raw;
+  var minP = 0, maxP = 0;
 
   var wrap = document.getElementById('ph-wrap');
   var svg  = document.getElementById('ph-svg');
   var tip  = document.getElementById('ph-tip');
+  var list = document.getElementById('ph-recent');
 
-  var padL = 8, padR = 54, padTop = 16, padBottom = 24;
-  var pts = [];
+  var padL = 8, padR = 60, padTop = 18, padBottom = 26;
 
   function fmtPrice(v){ return v.toLocaleString('tr-TR', {minimumFractionDigits:2, maximumFractionDigits:2}); }
-  function fmtDate(iso, withTime){
-    var d = new Date(iso);
-    if (isNaN(d.getTime())) return iso;
+  function ms(iso){ return new Date(iso).getTime(); }
+
+  // ── Gruplama ────────────────────────────────────────────────────────────
+  // Geçmişte yalnız fiyat değişince kayıt var; yakın günlerde değişim sıktır ve
+  // doğrusal zaman ekseninde noktalar üst üste biniyordu. Her gün tek nokta
+  // (günün son fiyatı) + gün içi aralık. Görünür aralıkta 3 günden az varsa saatlik.
+  var buckets = [], last = 0, minIdx = 0, maxIdx = 0, hourly = false;
+  function build(days){
+    var endT = ms(allRaw[allRaw.length-1].t);
+    raw = days ? allRaw.filter(function(d){ return ms(d.t) >= endT - days * 86400000; }) : allRaw;
+    if (raw.length < 2) raw = allRaw.slice(-2);
+    var spanMs = ms(raw[raw.length-1].t) - ms(raw[0].t);
+    hourly = spanMs < 3 * 86400000;
+    var keyLen = hourly ? 13 : 10;
+    buckets = []; var byKey = {};
+    raw.forEach(function(d){
+      var k = d.t.slice(0, keyLen);
+      var b = byKey[k];
+      if (!b) {
+        b = byKey[k] = {k:k, lo:d.p, hi:d.p, close:d.p, n:0,
+                        t: hourly ? ms(k + ':30:00') : ms(k + 'T12:00:00')};
+        buckets.push(b);
+      }
+      b.n++; b.close = d.p;
+      if (d.p < b.lo) b.lo = d.p;
+      if (d.p > b.hi) b.hi = d.p;
+    });
+    // Tek kovaya düşen (hepsi aynı saat) geçmiş: ham noktalara dön
+    if (buckets.length < 2) {
+      buckets = raw.map(function(d){ return {k:d.t, lo:d.p, hi:d.p, close:d.p, n:1, t:ms(d.t)}; });
+      hourly = true;
+    }
+    last = buckets.length - 1;
+    minIdx = 0; maxIdx = 0;
+    buckets.forEach(function(b,i){
+      if (b.close <= buckets[minIdx].close) minIdx = i;
+      if (b.close >= buckets[maxIdx].close) maxIdx = i;
+    });
+    minP = buckets[minIdx].close; maxP = buckets[maxIdx].close;
+  }
+
+  function fmtDay(t, withTime){
+    var d = new Date(t);
+    if (isNaN(d.getTime())) return '';
     var s = d.toLocaleDateString('tr-TR', {day:'numeric', month:'short'});
     if (withTime) s += ' · ' + d.toLocaleTimeString('tr-TR', {hour:'2-digit', minute:'2-digit'});
     return s;
   }
+  function bucketLabel(b, long){
+    if (hourly) return fmtDay(b.t, true).replace(/:\d\d$/, ':00');
+    return long ? new Date(b.t).toLocaleDateString('tr-TR', {day:'numeric', month:'long', year:'numeric'}) : fmtDay(b.t, false);
+  }
+
+  // ── Son fiyatlar listesi (gün başına tek satır) ───────────────────────────
+  function renderList(){
+    var html = '';
+    var rows = buckets.slice(-8).reverse();
+    rows.forEach(function(b, i){
+      var older = buckets[buckets.length - 1 - i - 1];
+      var arrow = '';
+      if (older) {
+        if (b.close < older.close) arrow = '<span style="color:#16a34a;">↓</span>';
+        else if (b.close > older.close) arrow = '<span style="color:#dc2626;">↑</span>';
+      }
+      var range = b.hi > b.lo ? '<div style="font-size:10px;color:var(--fv-sub);font-weight:400;text-align:right;">' + fmtPrice(b.lo) + ' – ' + fmtPrice(b.hi) + '</div>' : '';
+      var d = new Date(b.t);
+      var lab = ('0'+d.getDate()).slice(-2) + '.' + ('0'+(d.getMonth()+1)).slice(-2) + (hourly ? ' ' + ('0'+d.getHours()).slice(-2) + ':00' : '');
+      html += '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:6px;padding:6px 0;' + (i < rows.length-1 ? 'border-bottom:1px solid var(--fv-line);' : '') + 'font-size:11px;">' +
+              '<span style="color:var(--fv-sub);white-space:nowrap;">' + lab + '</span>' +
+              '<span style="font-weight:700;color:var(--fv-ink);text-align:right;"><span style="display:inline-flex;gap:3px;white-space:nowrap;">' + arrow + fmtPrice(b.close) + '</span>' + range + '</span></div>';
+    });
+    list.innerHTML = html;
+  }
+
+  var pts = [];
 
   function layout(){
     var W = wrap.clientWidth, H = wrap.clientHeight;
     var plotW = W - padL - padR, plotH = H - padTop - padBottom;
-    var t0 = new Date(raw[0].t).getTime(), t1 = new Date(raw[lastIdx].t).getTime();
+    var t0 = buckets[0].t, t1 = buckets[last].t;
     var tRange = (t1 - t0) || 1;
     var pRange = (maxP - minP) || 1;
-    var yPad = pRange * 0.12;
-
-    pts = raw.map(function(d, i){
-      var tx = (new Date(d.t).getTime() - t0) / tRange;
-      return {
-        x: padL + tx * plotW,
-        y: padTop + (1 - (d.p - (minP - yPad)) / (pRange + yPad * 2)) * plotH,
-        p: d.p, t: d.t, i: i
-      };
+    var yPad = pRange * 0.14;
+    function yOf(v){ return padTop + (1 - (v - (minP - yPad)) / (pRange + yPad * 2)) * plotH; }
+    pts = buckets.map(function(b, i){
+      return {x: padL + ((b.t - t0) / tRange) * plotW, y: yOf(b.close), yLo: yOf(b.lo), yHi: yOf(b.hi), b: b, i: i};
     });
-    return {W:W, H:H, plotW:plotW, plotH:plotH, yPad:yPad, pRange:pRange};
+    return {W:W, H:H, plotW:plotW, plotH:plotH, yOf:yOf, t0:t0, tRange:tRange};
   }
 
   function draw(){
     var g = layout();
-    if (!g.plotW || !g.plotH) return;
+    if (g.plotW < 40 || g.plotH < 40) return;
 
     var linePath = 'M' + pts.map(function(p){ return p.x.toFixed(1)+','+p.y.toFixed(1); }).join('L');
-    var areaPath = linePath + 'L' + pts[lastIdx].x.toFixed(1) + ',' + (g.H - padBottom) +
+    var areaPath = linePath + 'L' + pts[last].x.toFixed(1) + ',' + (g.H - padBottom) +
                    'L' + pts[0].x.toFixed(1) + ',' + (g.H - padBottom) + 'Z';
 
     // 3 referans y-çizgisi: en yüksek / orta / en düşük
-    var yTicks = [maxP, minP + g.pRange/2, minP].map(function(v, i){
-      var y = padTop + (1 - (v - (minP - g.yPad)) / (g.pRange + g.yPad*2)) * g.plotH;
+    var yTicks = [maxP, minP + (maxP - minP)/2, minP].map(function(v){
+      var y = g.yOf(v);
       return '<line x1="'+padL+'" y1="'+y.toFixed(1)+'" x2="'+(g.W-padR)+'" y2="'+y.toFixed(1)+'" stroke="var(--fv-line)" stroke-width="1"/>' +
              '<text x="'+(g.W-padR+8)+'" y="'+(y+3.5).toFixed(1)+'" font-size="10" fill="var(--fv-sub)" font-family="DM Sans,sans-serif">'+fmtPrice(v)+'</text>';
     }).join('');
 
-    // X ekseni: 4 eşit aralıklı tarih etiketi
-    var xTickCount = Math.min(4, raw.length);
-    var xTicks = '';
-    for (var k = 0; k < xTickCount; k++) {
-      var idx = Math.round(k * (lastIdx) / Math.max(1, xTickCount - 1));
-      var p = pts[idx];
-      var anchor = idx === 0 ? 'start' : (idx === lastIdx ? 'end' : 'middle');
-      xTicks += '<text x="'+p.x.toFixed(1)+'" y="'+(g.H-6)+'" text-anchor="'+anchor+'" font-size="10" fill="var(--fv-sub)" font-family="DM Sans,sans-serif">'+fmtDate(raw[idx].t)+'</text>';
+    // X ekseni: zamanda eşit aralıklı 4 etiket (indekse göre değil), aynı etiket tekrarlanmaz
+    var xTicks = '', prevLab = '', prevX = -999;
+    var tickN = Math.min(4, buckets.length);
+    for (var k = 0; k < tickN; k++) {
+      var tt = g.t0 + (tickN === 1 ? 0 : k * g.tRange / (tickN - 1));
+      var x = padL + ((tt - g.t0) / g.tRange) * g.plotW;
+      var lab = fmtDay(tt, false);
+      if (hourly) lab = new Date(tt).toLocaleTimeString('tr-TR', {hour:'2-digit', minute:'2-digit'}) + ' ' + lab;
+      if (lab === prevLab || x - prevX < 54) continue;
+      prevLab = lab; prevX = x;
+      var anchor = k === 0 ? 'start' : (k === tickN - 1 ? 'end' : 'middle');
+      xTicks += '<text x="'+x.toFixed(1)+'" y="'+(g.H-8)+'" text-anchor="'+anchor+'" font-size="10" fill="var(--fv-sub)" font-family="DM Sans,sans-serif">'+lab+'</text>';
     }
 
-    function marker(idx, color, r){
-      var p = pts[idx];
-      return '<circle cx="'+p.x.toFixed(1)+'" cy="'+p.y.toFixed(1)+'" r="'+r+'" fill="'+color+'" stroke="var(--fv-soft)" stroke-width="2"/>';
-    }
-    var markers = marker(minIdx, '#16a34a', 4) + marker(maxIdx, '#dc2626', 4);
-    if (lastIdx !== minIdx && lastIdx !== maxIdx) markers += marker(lastIdx, 'var(--fv-accent)', 4);
+    // Dolgulu alan stili: aralık çubuğu ve nokta yok; yalnız çizgi + dolgu + uç işaretleri
+    var bars = '', dots = '';
 
-    var endLabel = '<text x="'+(pts[lastIdx].x-6).toFixed(1)+'" y="'+(pts[lastIdx].y-10).toFixed(1)+'" text-anchor="end" font-size="11" font-weight="700" fill="var(--fv-ink)" font-family="DM Sans,sans-serif">'+fmtPrice(pts[lastIdx].p)+'</text>';
+    function marker(p, y, color, r){
+      return '<circle cx="'+p.x.toFixed(1)+'" cy="'+y.toFixed(1)+'" r="'+r+'" fill="'+color+'" stroke="var(--fv-soft)" stroke-width="2"/>';
+    }
+    var markers = marker(pts[minIdx], pts[minIdx].y, '#16a34a', 4.5) + marker(pts[maxIdx], pts[maxIdx].y, '#dc2626', 4.5);
+    if (last !== minIdx && last !== maxIdx) markers += marker(pts[last], pts[last].y, 'var(--fv-accent)', 4.5);
+
+    // Uç etiketi: üstüne sığmazsa altına
+    var ly = pts[last].y - 12; if (ly < 12) ly = pts[last].y + 20;
+    var endLabel = '<text x="'+(pts[last].x-6).toFixed(1)+'" y="'+ly.toFixed(1)+'" text-anchor="end" font-size="11" font-weight="700" fill="var(--fv-ink)" font-family="DM Sans,sans-serif" paint-order="stroke" stroke="var(--fv-soft)" stroke-width="3">'+fmtPrice(pts[last].b.close)+'</text>';
 
     svg.innerHTML =
       '<defs><linearGradient id="ph-grad" x1="0" y1="0" x2="0" y2="1">' +
-        '<stop offset="0%" stop-color="var(--fv-accent)" stop-opacity=".12"/>' +
-        '<stop offset="100%" stop-color="var(--fv-accent)" stop-opacity="0"/>' +
+        '<stop offset="0%" stop-color="var(--fv-accent)" stop-opacity=".32"/>' +
+        '<stop offset="100%" stop-color="var(--fv-accent)" stop-opacity=".03"/>' +
       '</linearGradient></defs>' +
       yTicks +
       '<path d="'+areaPath+'" fill="url(#ph-grad)"/>' +
-      '<path d="'+linePath+'" fill="none" stroke="var(--fv-accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>' +
-      markers + endLabel + xTicks +
+      bars +
+      '<path d="'+linePath+'" fill="none" stroke="var(--fv-accent)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>' +
+      dots + markers + endLabel + xTicks +
       '<line id="ph-cross" x1="0" y1="'+padTop+'" x2="0" y2="'+(g.H-padBottom)+'" stroke="var(--fv-sub)" stroke-width="1" opacity="0" pointer-events="none"/>' +
       '<rect id="ph-hit" x="'+padL+'" y="0" width="'+g.plotW+'" height="'+g.H+'" fill="transparent"/>';
 
@@ -151,7 +215,7 @@
         var dist = Math.abs(pts[i].x - x);
         if (dist < best) { best = dist; nearest = i; }
       }
-      var p = pts[nearest];
+      var p = pts[nearest], b = p.b;
       cross.setAttribute('x1', p.x); cross.setAttribute('x2', p.x);
       cross.setAttribute('opacity', '1');
 
@@ -159,30 +223,54 @@
       tip.innerHTML = '';
       var val = document.createElement('div');
       val.style.cssText = 'font-weight:700;font-size:13px;';
-      val.textContent = fmtPrice(p.p) + ' TL';
+      val.textContent = fmtPrice(b.close) + ' TL';
       var date = document.createElement('div');
       date.style.cssText = 'font-size:10px;opacity:.75;margin-top:1px;';
-      date.textContent = fmtDate(p.t, true);
+      date.textContent = bucketLabel(b, true) + (hourly ? '' : ' · günün son fiyatı');
       tip.appendChild(val); tip.appendChild(date);
+      if (b.hi > b.lo) {
+        var rng = document.createElement('div');
+        rng.style.cssText = 'font-size:10px;opacity:.75;margin-top:1px;';
+        rng.textContent = 'Aralık: ' + fmtPrice(b.lo) + ' – ' + fmtPrice(b.hi) + ' (' + b.n + ' değişim)';
+        tip.appendChild(rng);
+      }
 
       var tw = tip.offsetWidth, ww = wrap.clientWidth;
       var tx = p.x - tw/2;
       if (tx < 4) tx = 4;
       if (tx + tw > ww - 4) tx = ww - tw - 4;
-      var ty = p.y - tip.offsetHeight - 12;
-      if (ty < 4) ty = p.y + 12;
+      var ty = p.y - tip.offsetHeight - 14;
+      if (ty < 4) ty = p.y + 14;
       tip.style.left = tx + 'px';
       tip.style.top = ty + 'px';
     }
 
     hit.addEventListener('pointermove', function(e){ onMove(e.clientX); });
+    hit.addEventListener('pointerdown', function(e){ onMove(e.clientX); });
     hit.addEventListener('pointerleave', function(){
       tip.style.display = 'none';
       cross.setAttribute('opacity', '0');
     });
   }
 
-  draw();
+  var spanAll = ms(allRaw[allRaw.length-1].t) - ms(allRaw[0].t);
+  var rangeBtns = document.querySelectorAll('#ph-range button');
+  function setRange(days){
+    build(days); renderList(); draw();
+    rangeBtns.forEach(function(b){
+      var on = parseInt(b.dataset.days, 10) === days;
+      b.classList.toggle('accent', on); b.classList.toggle('ghost', !on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+  }
+  rangeBtns.forEach(function(b){
+    var d = parseInt(b.dataset.days, 10);
+    // Geçmiş zaten o aralığa sığıyorsa düğmeyi gösterme
+    if (d && spanAll <= d * 86400000) b.style.display = 'none';
+    b.addEventListener('click', function(){ setRange(d); });
+  });
+  // Varsayılan: geçmiş 45 günden uzunsa son 30 gün, değilse tümü
+  setRange(spanAll > 45 * 86400000 ? 30 : 0);
   var resizeTimer;
   window.addEventListener('resize', function(){
     clearTimeout(resizeTimer);

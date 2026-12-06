@@ -58,3 +58,12 @@ backups/
 # Claude Code local ayarları — gerçek VPS IP / credential içerebilir
 .claude/settings.json
 .claude/settings.local.json
+
+# Gizli anahtarlar, paketler ve yerel raporlar (depo herkese açık)
+*.pem
+*.crx
+backups_local/
+seo_raporlari/
+discovery_raporlari/
+# Eklentide sunucu IP adresi var
+amazon_extension/

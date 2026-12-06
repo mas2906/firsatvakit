@@ -261,6 +261,14 @@ def enqueue_url(db, url: str, platform: str) -> int:
     # Canonical URL oluştur (tracking parametrelerini temizle)
     clean_url = clean_tracking_params(url, platform)
 
+    # Amazon: kayıtlı link varyant için `?th=1&psc=1` taşıyabilir (api._add_amazon_variants);
+    # aynı ASIN ikinci kez ürün olarak eklenmesin
+    if platform == "amazon" and product_id_str:
+        dup = db.execute("SELECT id FROM products WHERE platform='amazon' AND asin_or_id=? ORDER BY id LIMIT 1",
+                         (product_id_str,)).fetchone()
+        if dup:
+            clean_url = db.execute("SELECT source_url FROM products WHERE id=?", (dup["id"],)).fetchone()["source_url"]
+
     # Ürün kaydı
     cur = db.execute("""
         INSERT OR IGNORE INTO products(platform, asin_or_id, source_url, first_seen_at, last_seen_at)
@@ -334,8 +342,11 @@ def clean_tracking_params(url: str, platform: str) -> str:
         return urlunparse(("https", "www.karaca.com", parsed.path.rstrip("/"), "", "", ""))
 
     # Trendyol için query param'ları tamamen temizle (sadece path yeterli)
+    # (itemNumber beden ürünleri için korunur: ?itemNumber=<n> o bedeni seçili açar)
     if platform == "trendyol":
-        return urlunparse((parsed.scheme, parsed.netloc, parsed.path, "", "", ""))
+        item = next((v[0] for k, v in params.items() if k.lower() == "itemnumber" and v and v[0].isdigit()), None)
+        return urlunparse((parsed.scheme, parsed.netloc, parsed.path, "",
+                           f"itemNumber={item}" if item else "", ""))
 
     # N11 için magaza (satıcı) parametresini koru — farklı satıcılar farklı fiyat gösterir
     if platform == "n11":

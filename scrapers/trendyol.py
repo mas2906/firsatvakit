@@ -16,6 +16,7 @@ import asyncio
 import json
 import logging
 import re
+import time
 from typing import Optional
 
 from scrapers.crawlee_base import PRICE_ONLY, price_filter, crawlee_pw_scrape
@@ -223,7 +224,8 @@ def _ty_parse_html(html: str) -> Optional[dict]:
     data = _ty_parse_html_fields(html)
     if data and not data.get("image_url"):
         data["image_url"] = _ty_find_image(html)
-    return data
+    from scrapers.variants import attach
+    return attach(data, html, "trendyol")
 
 
 def _ty_parse_html_fields(html: str) -> Optional[dict]:
@@ -334,13 +336,37 @@ async def _ty_via_api(url: str) -> Optional[dict]:
 
 
 async def _ty_pw_handler(page, url: str) -> Optional[dict]:
+    """Zaman ölçümü sarmalayıcısı (2026-12-04, geçici): hızlandırma için sürenin nerede
+    harcandığını loglar → "[trendyol/timing] ..." satırları."""
+    _tm = {"t0": time.monotonic()}
+    try:
+        return await _ty_pw_handler_body(page, url, _tm)
+    finally:
+        t = lambda k: f"{_tm[k]:.1f}" if k in _tm else "-"
+        log.info(f"[trendyol/timing] toplam={time.monotonic() - _tm['t0']:.1f}s doc_geldi={t('doc')} "
+                 f"goto_bitti={t('goto')} bekleme_bitti={t('wait')} yoklama={_tm.get('polls', 0)} "
+                 f"api={'var' if _tm.get('api') else 'yok'} doc_bayt={_tm.get('docb', '-')}")
+
+
+async def _ty_pw_handler_body(page, url: str, _tm: dict) -> Optional[dict]:
     # Ana sayfa "ısınma" navigasyonu kaldırıldı (2026-10-31): crawlee ürünü zaten
     # önce açtığı için ısınma hep üründen SONRA oluyordu, ürün başı ~15-20sn boşa.
     # Aşağıdaki goto XHR intercept için gerekli (listener açılıştan önce takılmalı).
     _api_json: list = []
+    _doc_html: list = []
+    _doc_ev = asyncio.Event()
 
     async def _on_response(resp):
         ru = resp.url
+        try:
+            if "doc" not in _tm and resp.request.resource_type == "document" and "-p-" in ru:
+                _tm["doc"] = time.monotonic() - _tm["t0"]
+                _b = await resp.body()
+                _tm["docb"] = len(_b)
+                _doc_html.append(_b.decode("utf-8", "ignore"))
+                _doc_ev.set()
+        except Exception:
+            pass
         if ("productDetail" in ru or "productGw" in ru) and resp.ok:
             try:
                 j = await resp.json()
@@ -353,9 +379,27 @@ async def _ty_pw_handler(page, url: str) -> Optional[dict]:
 
     resp = None
     try:
-        resp = await page.goto(url, wait_until="domcontentloaded", timeout=38000)
+        resp = await page.goto(url, wait_until="commit", timeout=38000)
     except Exception:
         pass
+    # 2026-12-04: sayfanın yüklenmesini beklemeden ana belge yanıtının gövdesi gelir gelmez
+    # ayrıştır (ölçüm: belge ~0,5 sn'de geliyor, domcontentloaded 1-16 sn sürüyordu).
+    # Fiyat okunamazsa eski yola (DOM bekleme) düşer.
+    try:
+        await asyncio.wait_for(_doc_ev.wait(), 4)
+    except Exception:
+        pass
+    _early_html = None
+    if _doc_html:
+        _e = _ty_parse_html(_doc_html[0])
+        if _e and _e.get("price"):
+            _early_html = _doc_html[0]
+    if _early_html is None:
+        try:
+            await page.wait_for_load_state("domcontentloaded", timeout=30000)
+        except Exception:
+            pass
+    _tm["goto"] = time.monotonic() - _tm["t0"]
 
     # Kaldırılmış ürün: yalnızca SUNUCU sinyali (HTTP 404/410 ya da sunucu tarafı
     # yönlendirmeyle ürün kodu olmayan sayfaya gidiş). Eskiden Trendyol'da hiç
@@ -372,9 +416,12 @@ async def _ty_pw_handler(page, url: str) -> Optional[dict]:
             log.info(f"[trendyol/pw] yönlendirme → kaldırılmış ürün: {resp.url[:70]}")
             return {"removed": True, "final_url": resp.url}
 
-    if PRICE_ONLY.get():
+    if _early_html is not None:
+        pass
+    elif PRICE_ONLY.get():
         # Fiyat taraması: API yanıtı ya da sayfadaki fiyat gelir gelmez bitir.
         for _ in range(20):
+            _tm["polls"] = _tm.get("polls", 0) + 1
             if _api_json:
                 break
             early = _ty_parse_html(await page.content())
@@ -389,6 +436,8 @@ async def _ty_pw_handler(page, url: str) -> Optional[dict]:
             )
         except Exception:
             await asyncio.sleep(3)
+    _tm["wait"] = time.monotonic() - _tm["t0"]
+    _tm["api"] = bool(_api_json)
 
     if _api_json:
         body    = _api_json[-1]
@@ -404,7 +453,7 @@ async def _ty_pw_handler(page, url: str) -> Optional[dict]:
                 log.info(f"[trendyol/pw] ✔(api) price={result.get('price')}")
                 return result
 
-    html = await page.content()
+    html = _early_html if _early_html is not None else await page.content()
     low = (html or "")[:5000].lower()
     if any(k in low for k in _TY_BLOCK_MARKERS):
         log.warning("[trendyol/pw] engel/captcha sayfası tespit edildi")

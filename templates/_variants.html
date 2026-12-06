@@ -1,0 +1,43 @@
+{# Ortak varyant listesi — deal.html ve product.html aynı parçayı kullanır.
+   Gerekli: variant_list (boş olabilir). Öğe: kind="size" → beden/numara (rozet), diğerleri → renk/model satırı. #}
+{% if variant_list %}
+{% set sizes = variant_list|selectattr('kind', 'defined')|selectattr('kind', 'equalto', 'size')|list %}
+{% set others = variant_list|rejectattr('kind', 'defined')|list + variant_list|selectattr('kind', 'defined')|rejectattr('kind', 'equalto', 'size')|list %}
+{% if others|length > 1 %}
+<section class="fv-panel">
+  <h2>Diğer seçenekler <small>{{ others|length }} varyant</small></h2>
+  <div class="fv-rows">
+    {% for v in others %}
+    <div class="fv-rowi{% if v.current %} hl{% endif %}">
+      <span class="fv-grow"><span style="font-weight:600;">{{ v.label }}</span>
+        {% if v.current %}<span class="fv-chip low">Şu an görüntülenen</span>{% endif %}
+        {% if v.available is sameas false %}<span class="fv-chip warn">Stokta yok</span>{% endif %}</span>
+      <span class="fv-rprice"><strong>{% if v.price %}{{ v.price|price_tr }} TL{% else %}—{% endif %}</strong></span>
+      {% if v.product_id and not v.current %}
+        <a class="fv-btn sm ghost" href="/product/{{ v.product_id }}">İncele →</a>
+      {% elif not v.current and v.asin %}
+        <a class="fv-btn sm ghost" href="https://www.amazon.com.tr/dp/{{ v.asin }}" target="_blank" rel="nofollow noopener">Amazon'da gör →</a>
+      {% elif not v.current and v.url %}
+        <a class="fv-btn sm ghost" href="{{ v.url }}" target="_blank" rel="nofollow noopener">Mağazada gör →</a>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+{% if sizes|length > 1 %}
+<section class="fv-panel">
+  <h2>Bedenler <small>{{ sizes|length }} seçenek</small></h2>
+  <div class="fv-rows">
+    {% for v in sizes %}
+    <div class="fv-rowi{% if v.current %} hl{% endif %}">
+      <span class="fv-grow"><span style="font-weight:600;">{{ v.label }}</span>
+        {% if v.current %}<span class="fv-chip low">Şu an görüntülenen</span>{% endif %}
+        {% if v.available is sameas false %}<span class="fv-chip warn">Stokta yok</span>{% endif %}</span>
+      <span class="fv-rprice"><strong>{% if v.price %}{{ v.price|price_tr }} TL{% else %}—{% endif %}</strong></span>
+    </div>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+{% endif %}

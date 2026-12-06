@@ -3,7 +3,7 @@
 {% set oos = c.stock == 'Stok Yok' %}
 <article class="fv-card{% if oos %} oos{% endif %}" data-store="{{ c.platform }}">
   <a class="fv-img" href="{{ c.url }}" tabindex="-1" aria-hidden="true">
-    {% if c.image_url %}<img src="{{ c.image_url }}" alt="" loading="lazy">{% else %}
+    {% if c.image_url %}<img src="{{ c.image_url }}" alt="{{ c.title or c.store or 'Ürün' }}" loading="lazy">{% else %}
     <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="#b4b4c0" stroke-width="1.5"><path d="M6 7h12l-1 13H7z"/><path d="M9 7a3 3 0 0 1 6 0"/></svg>{% endif %}
     {% if oos %}<span class="fv-btop bad">Stokta yok</span>
     {% elif c.chips %}<span class="fv-btop {{ c.chips[0][0] }}">{{ c.chips[0][1] }}</span>{% endif %}
@@ -45,7 +45,7 @@
 {% macro fv_hero_slide(c, i) %}
 <article class="fv-hslide" data-i="{{ i }}"{% if i > 0 %} hidden{% endif %}>
   <a class="fv-hvis" href="{{ c.url }}" tabindex="-1" aria-hidden="true">
-    {% if c.image_url %}<img src="{{ c.image_url }}" alt=""{% if i > 0 %} loading="lazy"{% endif %}>{% endif %}
+    {% if c.image_url %}<img src="{{ c.image_url }}" alt="{{ c.title or c.store or 'Ürün' }}"{% if i > 0 %} loading="lazy"{% endif %}>{% endif %}
     <span class="fv-hrank">{% if i == 0 %}Bugünün en iyi fırsatı{% else %}Bugün #{{ i + 1 }}{% endif %}</span>
     <span class="fv-score big {% if c.score >= 85 %}hi{% elif c.score >= 70 %}mid{% elif c.score >= 40 %}lo{% else %}bad{% endif %}"><b>{{ c.score }}</b><small>puan</small></span>
   </a>

@@ -27,11 +27,16 @@ log = logging.getLogger("scheduler")
 # Amazon 2026-11-05: 12 → 96 saat. Katalog 3.300+ ürün, ev IP'si için güvenli hız
 # saatte ~40 (bkz. scrapers/crawlee_base.py RL); 12 saat hedefi saatte 275 istek demekti.
 ACTIVE_DEAL_HOURS = 1    # aktif fırsatlı ürün
-IMPORTANT_HOURS   = 2    # şu an dipte, takip listesi, fırsat karşılaştırma eşleri
+IMPORTANT_HOURS   = 1    # (2026-11-19: 2→1, kullanıcı: fırsat/dip daha sık)  şu an dipte, takip listesi, fırsat karşılaştırma eşleri
 STANDARD_HOURS    = 12   # tarama turu kimliği (çerez sıfırlama) — tarama aralığı değil
 _STANDARD_HOURS_DEFAULT = 2
-_STANDARD_HOURS_BY_PLATFORM = {"amazon": 96}
-AMAZON_MIN_HOURS  = 12   # Amazon'da fırsat/dipte/takip ürünleri de bundan sık taranmaz
+# 2026-11-14 (kullanıcı kararı): Amazon'da her ürün günde bir kez. Önceki: 2026-11-13 gece 96→6.
+# 2026-11-15 (kullanıcı isteği, Chrome eklentisi işsiz kalıyordu): 24 → 12 saat (~saatte 256 iş).
+_STANDARD_HOURS_BY_PLATFORM = {"amazon": 12}
+AMAZON_MIN_HOURS  = 12   # dipte/takip dahil Amazon ürünü en sık 12 saatte bir (önceki 24, ondan önce 6)
+AMAZON_DEAL_HOURS = 1    # aktif fırsatlı Amazon ürünü saatte bir (2026-11-19: 6→1; fırsatlar anlık olmalı, sayıları az)
+AMAZON_IMPORTANT_HOURS = 3   # Amazon dipte/takip/karşılaştırma eşi: 3 saatte bir (önceden 12; ~40 ürün)
+AMAZON_ERROR_REST_HOURS = 24  # hata alan Amazon ürünü 24 saat denenmez (diğer mağazalarda 2 saat)
 PACE_MAX_BURST    = 20   # platform başına tek seferde kuyruğa en fazla bu kadar standart ürün
 
 
@@ -43,23 +48,30 @@ _BASE_SQL = "p.platform IS NOT NULL AND p.platform <> 'beymen' AND p.source_url 
 # hata kaydı yazdığı için aynı ürün iki saatte üç kez taranıyordu (2026-11-07).
 _AMAZON_OOS_REST = ("NOT (p.platform = 'amazon' AND p.oos_last_at IS NOT NULL "
                     "AND p.oos_last_at::timestamp >= NOW() - INTERVAL '24 hours')")
+# Amazon yaş doğrulama sayfası geçilemeyen ürün 24 saat kuyruğa alınmaz (2026-11-14,
+# kullanıcı isteği): 1-5 Kasım'dan beri okunamayan bu ürünler "en eski" sırasında hep
+# başa geçip her 2 saatte bir deneniyor, engel askısını tetikliyordu.
+_AGE_GATE_REST = ("NOT EXISTS (SELECT 1 FROM scraper_errors eg WHERE eg.product_id = p.id "
+                  "AND eg.error_msg LIKE 'yas_kapisi%' "
+                  "AND eg.occurred_at::timestamp >= NOW() - INTERVAL '24 hours')")
 _pace_state = {"last": _time.monotonic(), "credit": {}}
 _dipte_cache = {"ids": [], "ts": 0.0}
 
 
-def _due_rows(db, sql: str, hours: int) -> list:
+def _due_rows(db, sql: str, hours: int, amazon_min: int = AMAZON_MIN_HOURS) -> list:
     """sql içindeki {base}/{due} yer tutucularını doldurup vadesi gelmiş ürünleri döndürür.
     Şu an işlenmekte olanlar hariç; kuyrukta bekleyenler _enqueue'da öne çekilir/atlanır."""
     h = int(hours)
-    hours_sql = f"(CASE WHEN p.platform = 'amazon' THEN {max(h, AMAZON_MIN_HOURS)} ELSE {h} END)"
+    hours_sql = f"(CASE WHEN p.platform = 'amazon' THEN {max(h, int(amazon_min))} ELSE {h} END)"
     due = (f"(p.last_seen_at IS NULL OR p.last_seen_at::timestamp < NOW() - {hours_sql} * INTERVAL '1 hour') "
            "AND NOT EXISTS (SELECT 1 FROM scan_queue sq WHERE sq.product_id = p.id AND sq.status = 'processing') "
-           f"AND {_AMAZON_OOS_REST} "
+           f"AND {_AMAZON_OOS_REST} AND {_AGE_GATE_REST} "
            # Hata alan ürünün last_seen_at'i güncellenmez → hep "en eski" görünüp her
            # fırsatta yeniden denenir ve diğerlerinin sırasını yerdi (captcha sırasında
            # engeli de büyütür). 2 saat dinlendir; fiyatı hiç alınamamışlar adım 2'de.
            "AND NOT EXISTS (SELECT 1 FROM scraper_errors e WHERE e.product_id = p.id "
-           "AND e.occurred_at::timestamp >= NOW() - INTERVAL '2 hours')")
+           "AND e.occurred_at::timestamp >= NOW() - (CASE WHEN p.platform = 'amazon' "
+           f"THEN {AMAZON_ERROR_REST_HOURS} ELSE 2 END) * INTERVAL '1 hour')")
     return db.execute(sql.replace("{base}", _BASE_SQL).replace("{due}", due)).fetchall()
 
 
@@ -122,6 +134,7 @@ def now_str():
 # Platforma göre "kontrol edilmedi" süresi. Beymen günde bir (24 sa) eşitleniyor,
 # Karaca 12 saatte bir taranıyor — sabit 12 saat onaylanan Beymen fırsatlarını bir
 # sonraki eşitlemeyi beklemeden kapatıyordu (2026-10-13). Tarama aralığı + pay.
+DEAL_MAX_AGE_HOURS = 48   # fırsat ana sayfada en fazla bu kadar kalır (onaydan sonra)
 _EXPIRE_HOURS_BY_PLATFORM = {"beymen": 30, "karaca": 18}
 
 
@@ -146,9 +159,26 @@ async def auto_expire_stale_deals():
         db.execute("UPDATE deals SET active=0, status='expired', expires_at=? WHERE id=?", (now, row["id"]))
         h = _EXPIRE_HOURS_BY_PLATFORM.get(row["platform"], AUTO_EXPIRE_HOURS)
         log.info(f"Deal #{row['id']} pasife alındı — {h} saattir kontrol edilmedi")
-    if expired:
+    # Fırsat ömrü (2026-11-19, kullanıcı: ana sayfa güncel kalsın): fiyatı hâlâ düşük olsa bile
+    # DEAL_MAX_AGE_HOURS'tan eski fırsat ana sayfadan kalkar. Ürün "Dipte" sayfasında görünmeye
+    # devam eder; fiyat yeniden düşerse yeni fırsat açılır.
+    aged = db.execute(
+        f"SELECT id FROM deals WHERE active = 1 AND status = 'approved' "
+        f"AND created_at::timestamp < NOW() - {int(DEAL_MAX_AGE_HOURS)} * INTERVAL '1 hour'"
+    ).fetchall()
+    for row in aged:
+        db.execute("UPDATE deals SET active=0, status='expired', expires_at=? WHERE id=?", (now, row["id"]))
+    if aged:
+        log.info(f"[expire] {len(aged)} fırsat {DEAL_MAX_AGE_HOURS} saati doldurduğu için kapatıldı")
+    if expired or aged:
         db.commit()
-        log.info(f"[expire] Toplam {len(expired)} deal pasife alındı")
+        log.info(f"[expire] Toplam {len(expired) + len(aged)} deal pasife alındı")
+    if aged:
+        try:
+            from routers.deps import cache_invalidate_index
+            cache_invalidate_index()
+        except Exception:
+            pass
 
 
 async def _expire_worker():
@@ -245,25 +275,28 @@ async def _requeue_worker():
                 FROM products p
                 WHERE p.platform IS NOT NULL AND p.platform <> 'beymen'
                   AND p.source_url IS NOT NULL
-                  AND {_AMAZON_OOS_REST}
+                  AND {_AMAZON_OOS_REST} AND {_AGE_GATE_REST}
                   AND NOT EXISTS (SELECT 1 FROM price_history h WHERE h.product_id = p.id)
                   AND (SELECT COUNT(*) FROM scraper_errors e WHERE e.product_id = p.id
                        AND e.occurred_at::timestamp >= NOW() - INTERVAL '24 hours') < 5
                   -- son hatadan en az 30 dk geçmeli: captcha varken art arda denemek
                   -- engeli büyütüyor ve 5 deneme hakkını dakikalar içinde tüketiyordu
                   AND NOT EXISTS (SELECT 1 FROM scraper_errors e2 WHERE e2.product_id = p.id
-                       AND e2.occurred_at::timestamp >= NOW() - INTERVAL '30 minutes')
+                       AND e2.occurred_at::timestamp >= NOW() - (CASE WHEN p.platform = 'amazon' THEN {AMAZON_ERROR_REST_HOURS * 60} ELSE 30 END) * INTERVAL '1 minute')
                   AND NOT EXISTS (
                       SELECT 1 FROM scan_queue sq
                       WHERE sq.product_id = p.id
                         AND sq.status IN ('pending', 'processing')
                   )
             """).fetchall()
+            # Amazon istisna (2026-11-27, kullanıcı kararı): fiyatsız Amazon ürünleri (çoğu satışta
+            # olmayan varyant, 2 taramada silinir) eklentinin zamanını yiyip fiyatlı ürünlerin
+            # yenilemesini geciktiriyordu → priority 2 (fiyatlı ürünlerin arkasında), öne çekilmez.
             for r in new_rows:
                 db.execute(
                     "INSERT INTO scan_queue(product_id,url,platform,status,priority,created_at) "
-                    "VALUES(?,?,?,'pending',0,?)",
-                    (r["id"], r["source_url"], r["platform"], now)
+                    "VALUES(?,?,?,'pending',?,?)",
+                    (r["id"], r["source_url"], r["platform"], 2 if r["platform"] == "amazon" else 0, now)
                 )
             # Kuyrukta normal öncelikle bekleyenleri öne çek (yoksa ~500 işin arkasında kalır)
             bumped = db.execute(f"""
@@ -271,13 +304,13 @@ async def _requeue_worker():
                 WHERE status = 'pending' AND priority > 0
                   AND product_id IN (
                       SELECT p.id FROM products p
-                      WHERE p.platform IS NOT NULL AND p.platform <> 'beymen'
-                        AND {_AMAZON_OOS_REST}
+                      WHERE p.platform IS NOT NULL AND p.platform NOT IN ('beymen', 'amazon')
+                        AND {_AMAZON_OOS_REST} AND {_AGE_GATE_REST}
                         AND NOT EXISTS (SELECT 1 FROM price_history h WHERE h.product_id = p.id)
                         AND (SELECT COUNT(*) FROM scraper_errors e WHERE e.product_id = p.id
                              AND e.occurred_at::timestamp >= NOW() - INTERVAL '24 hours') < 5
                         AND NOT EXISTS (SELECT 1 FROM scraper_errors e2 WHERE e2.product_id = p.id
-                             AND e2.occurred_at::timestamp >= NOW() - INTERVAL '30 minutes')
+                             AND e2.occurred_at::timestamp >= NOW() - (CASE WHEN p.platform = 'amazon' THEN {AMAZON_ERROR_REST_HOURS * 60} ELSE 30 END) * INTERVAL '1 minute')
                   )
             """).rowcount
             if new_rows or bumped:
@@ -300,11 +333,11 @@ async def _requeue_worker():
             tier1 += _due_rows(db, """
                 SELECT DISTINCT p.id, p.source_url, p.platform FROM products p
                 JOIN deals d ON d.product_id = p.id AND d.active = 1
-                WHERE {base} AND {due}""", ACTIVE_DEAL_HOURS)
+                WHERE {base} AND {due}""", ACTIVE_DEAL_HOURS, amazon_min=AMAZON_DEAL_HOURS)
             tier1 += _due_rows(db, """
                 SELECT DISTINCT p.id, p.source_url, p.platform FROM products p
                 JOIN product_watchlist w ON w.product_id = p.id
-                WHERE {base} AND {due}""", IMPORTANT_HOURS)
+                WHERE {base} AND {due}""", IMPORTANT_HOURS, amazon_min=AMAZON_IMPORTANT_HOURS)
             tier1 += _due_rows(db, """
                 SELECT DISTINCT p.id, p.source_url, p.platform FROM products p
                 JOIN product_group_members pgm ON pgm.product_id = p.id AND pgm.match_type != 'removed'
@@ -312,13 +345,14 @@ async def _requeue_worker():
                   AND EXISTS (SELECT 1 FROM product_group_members pgm2
                               JOIN deals d ON d.product_id = pgm2.product_id AND d.active = 1
                               WHERE pgm2.group_id = pgm.group_id AND pgm2.product_id <> p.id)""",
-                IMPORTANT_HOURS)
+                IMPORTANT_HOURS, amazon_min=AMAZON_IMPORTANT_HOURS)
             dipte_ids = _dipte_ids(db)
             if dipte_ids:
                 ph = ",".join(str(int(i)) for i in dipte_ids)
                 tier1 += _due_rows(db, f"""
                     SELECT p.id, p.source_url, p.platform FROM products p
-                    WHERE p.id IN ({ph}) AND {{base}} AND {{due}}""", IMPORTANT_HOURS)
+                    WHERE p.id IN ({ph}) AND {{base}} AND {{due}}""", IMPORTANT_HOURS,
+                    amazon_min=AMAZON_IMPORTANT_HOURS)
             added1, bumped1 = _enqueue(db, tier1, 1, now)
             if added1 or bumped1:
                 db.commit()
@@ -454,6 +488,34 @@ async def _block_alert_worker():
         await asyncio.sleep(300)
 
 
+async def _triage_digest_worker():
+    """Günde 2 kez (TR 10:00 ve 19:00) admin Telegram'ına fırsat özeti: otomatik onaylananlar +
+    elle bakılacak en iyi adaylar (deal_triage.py). Aynı saat dilimi için bir kez gönderilir."""
+    import deal_triage
+    await asyncio.sleep(180)
+    while True:
+        try:
+            db = get_db()
+            now = datetime.utcnow()
+            tr = deal_triage._tr(now)
+            if tr.hour in deal_triage.DIGEST_HOURS_TR:
+                slot = tr.strftime("%Y-%m-%d") + f"-{tr.hour}"
+                row = db.execute("SELECT value FROM settings WHERE key='triage_digest_last'").fetchone()
+                last_slot, _, last_since = (row["value"].partition("|") if row else ("", "", ""))
+                if last_slot != slot:
+                    since = last_since or (now - timedelta(hours=12)).strftime("%Y-%m-%d %H:%M:%S")
+                    if await deal_triage.send_digest(db, since):
+                        db.execute(
+                            "INSERT INTO settings(key,value,updated_at) VALUES('triage_digest_last',?,?) "
+                            "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+                            (f"{slot}|{now.strftime('%Y-%m-%d %H:%M:%S')}", now_str()))
+                        db.commit()
+                        log.info(f"[triaj] özet gönderildi ({slot})")
+        except Exception as e:
+            log.error(f"[triaj] özet hatası: {e}")
+        await asyncio.sleep(300)
+
+
 async def main_loop():
     """Deal expire + DB temizliği. Scraping scraper_worker.py tarafından yapılır."""
     init_db()
@@ -466,6 +528,7 @@ async def main_loop():
             _karaca_discovery_worker(),
             _beymen_sync_worker(),
             _block_alert_worker(),
+            _triage_digest_worker(),
         )
     except Exception as e:
         log.critical(f"Scheduler beklenmedik hatayla durdu: {e}", exc_info=True)

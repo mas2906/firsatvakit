@@ -61,7 +61,7 @@
       <input type="hidden" name="csrf_token" value="{{ request.state.csrf_token or request.cookies.get('csrftoken', '') }}">
       <label class="fv-field" for="fv-url">Ürün linki</label>
       <div class="fv-inline" style="margin-top:-8px;">
-        <input id="fv-url" class="fv-input" type="text" name="url" required
+        <input id="fv-url" class="fv-input" type="text" name="url" value="{{ prefill|default('') }}" required
                inputmode="url" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" enterkeyhint="go"
                placeholder="Linki veya uygulamadaki paylaşım metnini yapıştır" style="font-size:16px;">
         <button type="submit" class="fv-btn accent" style="flex:none;">Ekle →</button>

@@ -1,385 +1,266 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-
 """
-Telegram yayıncı.
+Fırsat mesajı yayıncısı (Telegram + WhatsApp metni). 2026-11-19'da sıfırdan yeniden yazıldı.
 
-- Admin botu  : Onay bekleyen fırsatları adminin özel sohbetine gönderir
-- Kanal botu  : Onaylanan fırsatları @firsatvakti1 kanalına yayınlar
-- Aboneler    : Kanal botu ile kişisel bildirimleri iletir
+Tek kaynak: build_deal_message() — Telegram kanalı, WhatsApp ve admin paylaşım penceresi AYNI
+içeriği kullanır; yalnız işaretleme farklıdır (fmt="html" Telegram, fmt="wa" WhatsApp).
+
+- Admin botu : onay bekleyen / ek indirim gelen fırsatı adminin özel sohbetine gönderir
+- Kanal botu : onaylanan fırsatı kanala ve abonelere gönderir
 """
-
+import asyncio
 import html
 import logging
 import os
-import asyncio
+
 import httpx
 
 log = logging.getLogger("telegram_pub")
 
-# ── Admin botu — sadece sana özel bildirim gönderir ─────────
 ADMIN_TOKEN = os.getenv("TG_ADMIN_TOKEN", "")
 ADMIN_CHAT_ID = os.getenv("TG_ADMIN_CHAT_ID", "")
-
-# ── Kanal botu — @firsatvakti1'e yayın yapar ────────────────
 CHANNEL_TOKEN = os.getenv("TG_CHANNEL_TOKEN", "")
 CHANNEL_ID = os.getenv("TG_CHANNEL_ID", "")
-
 DOMAIN = os.getenv("SITE_URL", "https://firsatvakti.com")
 
-PLATFORM_EMOJI = {
-    "amazon": "🟠",
-    "trendyol": "🔴",
-    "n11": "🟣",
-    "hepsiburada": "🟡",
+PLATFORM_EMOJI = {"amazon": "🟠", "trendyol": "🔴", "n11": "🟣", "hepsiburada": "🟡"}
+_PLATFORM_ALIASES = {
+    "hb": "hepsiburada", "hepsi_burada": "hepsiburada", "hepsiburada.com": "hepsiburada",
+    "hepsi burada": "hepsiburada", "hepsıburada": "hepsiburada",
 }
 
 
+# ── Yardımcılar ───────────────────────────────────────────────────────────────
 def normalize_platform(value: str) -> str:
-    """
-    Platform adlarını normalize eder.
-    Hepsiburada için alias desteği eklendi.
-    """
     p = (value or "").strip().lower()
-
-    aliases = {
-        "hb": "hepsiburada",
-        "hepsi_burada": "hepsiburada",
-        "hepsiburada.com": "hepsiburada",
-        "hepsi burada": "hepsiburada",
-        "hepsıburada": "hepsiburada",
-    }
-
-    return aliases.get(p, p)
+    return _PLATFORM_ALIASES.get(p, p)
 
 
 def _fmt_price(v) -> str:
+    """1234.5 → "1.234,50 TL"."""
     if v is None:
         return "–"
     return f"{v:,.2f} TL".replace(",", "X").replace(".", ",").replace("X", ".")
 
 
-def _cart_line(product: dict) -> str:
-    """Sepet fiyatı (sayfada etikette değil, sepete eklenince düşen fiyat) olan fırsatlarda
-    mesaja eklenen satır — okuyucu sayfada farklı fiyat görünce şaşırmasın."""
-    return "🛒 <b>Sepette fiyat</b> — sepete ekleyince bu fiyata düşer\n" if product.get("cart_discount") else ""
-
-
 def stock_qty_text(product: dict) -> str:
-    """Stok adedi metni (2026-11-07): "78 adet" / az kaldıysa "Son 3 ürün". Adet yoksa
-    (Trendyol, Amazon'da yazı yoksa) ya da ürün stok dışıysa boş döner."""
+    """Stok adedi metni: "78 adet" / az kaldıysa "Son 3 ürün". Adet yoksa ya da stok dışıysa boş."""
     qty = product.get("stock_qty")
     if product.get("stock") == "Stok Yok" or not isinstance(qty, int) or isinstance(qty, bool) or qty <= 0:
         return ""
     return f"Son {qty} ürün" if qty <= 5 else f"{qty:,} adet".replace(",", ".")
 
 
-def _info_lines(product: dict) -> str:
-    """Satıcı, barkod ve stok adedi satırları — bilinmiyorsa satır hiç eklenmez."""
+class _Markup:
+    """Biçime göre kaçış / kalın / üstü çizili. html → Telegram, wa → WhatsApp."""
+
+    def __init__(self, fmt: str):
+        self.wa = fmt == "wa"
+
+    def esc(self, t: str) -> str:
+        return t if self.wa else html.escape(t)
+
+    def b(self, t: str) -> str:
+        return f"*{t}*" if self.wa else f"<b>{t}</b>"
+
+    def s(self, t: str) -> str:
+        return f"~{t}~" if self.wa else f"<s>{t}</s>"
+
+
+def _extra_lines(product: dict, m: _Markup) -> str:
+    """Sepet fiyatı notu, stok, satıcı, barkod — bilinmeyen satır hiç eklenmez."""
     out = ""
+    if product.get("cart_discount"):
+        out += f"🛒 {m.b('Sepette fiyat')} — sepete ekleyince bu fiyata düşer\n"
     stock = stock_qty_text(product)
     if stock:
-        out += f"📦 Stok: <b>{stock}</b>\n"
+        out += f"📦 Stok: {m.b(stock)}\n"
     seller = (product.get("seller") or "").strip()
     if seller:
-        out += f"🏪 Satıcı: <b>{html.escape(seller[:60])}</b>\n"
+        out += f"🏪 Satıcı: {m.b(m.esc(seller[:60]))}\n"
     barcode = (product.get("barcode") or "").strip()
     if barcode:
-        out += f"🔢 Barkod: <code>{html.escape(barcode)}</code>\n"
+        out += f"🔢 Barkod: {m.esc(barcode)}\n"
     return out
 
 
-def build_deal_message(product: dict, new_price: float, old_price: float, pct: float, short_slug: str) -> str:
-    """
-    Kanal ve abone bildirimleri için mesaj şablonu.
-    """
-    platform = normalize_platform(product.get("platform"))
-    emoji = PLATFORM_EMOJI.get(platform, "🛒")
-
-    title = html.escape((product.get("title") or "").strip()[:80])
-    short_url = f"{DOMAIN}/go/{short_slug}"
-    deal_url = f"{DOMAIN}/deal/{product.get('deal_id', '')}"
-
-    rating = product.get("rating")
-    reviews = product.get("review_count")
+# ── Tek mesaj şablonu ─────────────────────────────────────────────────────────
+def build_deal_message(product: dict, new_price: float, old_price: float, pct: float,
+                       short_slug: str, fmt: str = "html") -> str:
+    """Kanal / abone / WhatsApp / paylaşım penceresi mesajı. Link ham adres: kopyalanınca kaybolmaz."""
+    m = _Markup(fmt)
+    emoji = PLATFORM_EMOJI.get(normalize_platform(product.get("platform")), "🛒")
+    title = m.esc((product.get("title") or "").strip()[:80])
 
     rating_line = ""
+    rating = product.get("rating")
     if rating:
-        stars = "⭐" * round(rating)
-        rating_line = f"\n{stars} <b>{rating:.1f}</b>"
-        if reviews:
-            rating_line += f" ({reviews:,} yorum)"
+        rating_line = f"\n{'⭐' * round(rating)} {m.b(f'{rating:.1f}')}"
+        if product.get("review_count"):
+            rating_line += f" ({product['review_count']:,} yorum)"
 
-    pct_str = f"%{pct:.0f}" if pct else ""
-
-    msg = (
-        f"{emoji} <b>Fiyat Düştü!{' ' + pct_str + ' İndirim' if pct_str else ''}</b>\n\n"
-        f"🛍 <b>{title}</b>\n"
-        f"{rating_line}\n\n"
-        f"💰 <s>{_fmt_price(old_price)}</s> → "
-        f"🔥 <b>{_fmt_price(new_price)}</b>\n"
-        f"{_cart_line(product)}{_info_lines(product)}\n"
-        f"🔗 <a href='{short_url}'>Fırsata Git ↗</a> "
-        f"<a href='{deal_url}'>Detay</a>\n"
+    head = "Fiyat Düştü!" + (f" %{pct:.0f} İndirim" if pct else "")
+    return (
+        f"{emoji} {m.b(head)}\n\n"
+        f"🛍 {m.b(title)}{rating_line}\n\n"
+        f"💰 {m.s(_fmt_price(old_price))} → 🔥 {m.b(_fmt_price(new_price))}\n"
+        f"{_extra_lines(product, m)}\n"
+        f"🔗 {DOMAIN}/go/{short_slug}\n"
         f"──────────────────\n"
-        f"<i>🌐 firsatvakti.com</i>"
+        f"🌐 firsatvakti.com"
     )
 
-    return msg
 
-
+# ── Gönderim ──────────────────────────────────────────────────────────────────
 async def _download_image(client: httpx.AsyncClient, url: str) -> bytes | None:
-    """Görseli indir — Amazon CDN hotlink korumasını aşmak için Referer ekle."""
+    """Görseli indir — Amazon CDN hotlink korumasına karşı Referer ekler."""
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                      "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        "Referer": "https://www.amazon.com.tr/",
+        "Accept": "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8",
+    }
     try:
-        headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-            "Referer": "https://www.amazon.com.tr/",
-            "Accept": "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8",
-        }
         r = await client.get(url, headers=headers, follow_redirects=True, timeout=10)
         if r.status_code == 200 and len(r.content) > 1000:
             return r.content
     except Exception as e:
-        log.debug(f"[tg] Görsel indirilemedi: {e}")
+        log.debug(f"[tg] görsel indirilemedi: {e}")
     return None
 
 
 async def _send(token: str, chat_id: str, text: str, image_url: str = None) -> bool:
-    """
-    Telegram mesajı gönder.
-    Resim varsa: önce bytes olarak indirip upload et (Amazon CDN uyumlu),
-    başarısız olursa URL ile dene, o da olmaz ise sadece metin gönder.
-    """
+    """Telegram'a gönder. Görsel varsa önce indirip yükler, olmazsa URL ile dener, olmazsa yalnız metin."""
     if not token or not chat_id:
         return False
-
     base = f"https://api.telegram.org/bot{token}"
-
-    async with httpx.AsyncClient(timeout=20) as client:
-        try:
+    try:
+        async with httpx.AsyncClient(timeout=20) as client:
             if image_url:
-                # 1) Görseli biz indirip upload et — Amazon CDN hotlink korumasını aşar
-                img_bytes = await _download_image(client, image_url)
-                if img_bytes:
+                img = await _download_image(client, image_url)
+                if img:
                     r = await client.post(
                         f"{base}/sendPhoto",
-                        data={
-                            "chat_id": chat_id,
-                            "caption": text,
-                            "parse_mode": "HTML",
-                        },
-                        files={"photo": ("photo.jpg", img_bytes, "image/jpeg")},
-                    )
+                        data={"chat_id": chat_id, "caption": text, "parse_mode": "HTML"},
+                        files={"photo": ("photo.jpg", img, "image/jpeg")})
                     if r.status_code == 200:
-                        log.info(f"[tg] ✔ Gönderildi (photo/upload) → {chat_id}")
                         return True
-                    log.warning(f"[tg] sendPhoto/upload başarısız ({r.status_code}): {r.text[:200]}")
-
-                # 2) URL ile dene (yedek — Amazon dışı platformlar için çalışabilir)
+                    log.warning(f"[tg] sendPhoto/yükleme başarısız ({r.status_code}): {r.text[:200]}")
                 r = await client.post(
                     f"{base}/sendPhoto",
-                    json={
-                        "chat_id": chat_id,
-                        "photo": image_url,
-                        "caption": text,
-                        "parse_mode": "HTML",
-                    },
-                )
+                    json={"chat_id": chat_id, "photo": image_url, "caption": text, "parse_mode": "HTML"})
                 if r.status_code == 200:
-                    log.info(f"[tg] ✔ Gönderildi (photo/url) → {chat_id}")
                     return True
-                log.warning(f"[tg] sendPhoto/url başarısız ({r.status_code}), text fallback")
-
+                log.warning(f"[tg] sendPhoto/url başarısız ({r.status_code}), yalnız metin deneniyor")
             r = await client.post(
                 f"{base}/sendMessage",
-                json={
-                    "chat_id": chat_id,
-                    "text": text,
-                    "parse_mode": "HTML",
-                    "disable_web_page_preview": True,
-                },
-            )
-
+                json={"chat_id": chat_id, "text": text, "parse_mode": "HTML",
+                      "disable_web_page_preview": True})
             if r.status_code == 200:
-                log.info(f"[tg] ✔ Gönderildi (text) → {chat_id}")
                 return True
-
-            log.error(f"[tg] ❌ {r.status_code}: {r.text[:300]}")
-            return False
-
-        except Exception as e:
-            log.error(f"[tg] exception: {e}")
-            return False
+            log.warning(f"[tg] sendMessage başarısız ({r.status_code}): {r.text[:200]}")
+    except Exception as e:
+        log.warning(f"[tg] gönderim hatası: {e}")
+    return False
 
 
-async def notify_pending_approval(
-    deal_id: int,
-    product: dict,
-    new_price: float,
-    old_price: float,
-    pct: float,
-    pending_count: int,
-):
-    """
-    Admin botunu kullanarak onay bekleyen fırsatı adminin özel sohbetine gönder.
-    """
+# ── Admin bildirimleri ────────────────────────────────────────────────────────
+def _admin_block(product: dict, new_price: float, old_price: float, pct: float, pct_label: str) -> str:
+    m = _Markup("html")
+    platform = normalize_platform(product.get("platform"))
+    emoji = PLATFORM_EMOJI.get(platform, "🛒")
+    title = m.esc((product.get("title") or "Başlık yok").strip()[:80])
+    return (
+        f"{emoji} {m.b(platform.capitalize())}\n"
+        f"🛍 {m.b(title)}\n\n"
+        f"💰 {m.s(_fmt_price(old_price))} → 🔥 {m.b(_fmt_price(new_price))}\n"
+        f"📉 {m.b(f'%{pct:.0f} {pct_label}')}\n"
+        f"{_extra_lines(product, m)}"
+    )
 
+
+async def notify_pending_approval(deal_id: int, product: dict, new_price: float, old_price: float,
+                                  pct: float, pending_count: int):
+    """Onay bekleyen fırsatı adminin özel sohbetine gönderir."""
     if not ADMIN_TOKEN or not ADMIN_CHAT_ID:
         log.warning("[tg] TG_ADMIN_TOKEN veya TG_ADMIN_CHAT_ID eksik")
         return
-
-    platform = normalize_platform(product.get("platform"))
-    emoji = PLATFORM_EMOJI.get(platform, "🛒")
-
-    title = html.escape((product.get("title") or "Başlık yok").strip()[:80])
-    image_url = product.get("image_url")
-
-    admin_url = f"{DOMAIN}/admin"
-
     msg = (
-        f"🔔 <b>Yeni Fırsat Onay Bekliyor!</b>\n\n"
-        f"{emoji} <b>{platform.capitalize()}</b>\n"
-        f"🛍 <b>{title}</b>\n\n"
-        f"💰 <s>{_fmt_price(old_price)}</s> → 🔥 <b>{_fmt_price(new_price)}</b>\n"
-        f"📉 <b>%{pct:.0f} indirim</b>\n"
-        f"{_cart_line(product)}{_info_lines(product)}\n"
-        f"👉 <a href='{admin_url}'>Admin Paneli'nde Onayla ↗</a>\n"
-        f"──────────────────\n"
+        "🔔 <b>Yeni Fırsat Onay Bekliyor!</b>\n\n"
+        + _admin_block(product, new_price, old_price, pct, "indirim")
+        + f"\n👉 <a href='{DOMAIN}/admin'>Admin Paneli'nde Onayla ↗</a>\n"
+        "──────────────────\n"
         f"<i>Toplam {pending_count} ürün onay bekliyor</i>"
     )
-
-    log.info(f"[tg-admin] pending approval gönderiliyor platform={platform}")
-
-    await _send(ADMIN_TOKEN, ADMIN_CHAT_ID, msg, image_url)
+    await _send(ADMIN_TOKEN, ADMIN_CHAT_ID, msg, product.get("image_url"))
 
 
-async def notify_approved_deal_update(
-    deal_id: int,
-    product: dict,
-    new_price: float,
-    old_price: float,
-    pct: float,
-):
-    """Admin botuna onaylı (yayında) deal'da ek indirim bildirimi gönder."""
+async def notify_approved_deal_update(deal_id: int, product: dict, new_price: float,
+                                      old_price: float, pct: float):
+    """Yayındaki fırsatta ek indirim olunca admine bildirir."""
     if not ADMIN_TOKEN or not ADMIN_CHAT_ID:
         return
-
-    platform = normalize_platform(product.get("platform"))
-    emoji = PLATFORM_EMOJI.get(platform, "🛒")
-    title = html.escape((product.get("title") or "Başlık yok").strip()[:80])
-    image_url = product.get("image_url")
-    deal_url = f"{DOMAIN}/deal/{deal_id}"
-
     msg = (
-        f"🏷 <b>[DEAL] Yayındaki Fırsatta Ek İndirim!</b>\n\n"
-        f"{emoji} <b>{platform.capitalize()}</b>\n"
-        f"🛍 <b>{title}</b>\n\n"
-        f"💰 <s>{_fmt_price(old_price)}</s> → 🔥 <b>{_fmt_price(new_price)}</b>\n"
-        f"📉 <b>%{pct:.0f} ek indirim</b>\n"
-        f"{_cart_line(product)}{_info_lines(product)}\n"
-        f"🔗 <a href='{deal_url}'>Deal Sayfasına Git ↗</a>\n"
-        f"──────────────────\n"
-        f"<i>Bu ürün zaten yayında — fiyat daha da düştü</i>"
+        "🏷 <b>[DEAL] Yayındaki Fırsatta Ek İndirim!</b>\n\n"
+        + _admin_block(product, new_price, old_price, pct, "ek indirim")
+        + f"\n🔗 <a href='{DOMAIN}/deal/{deal_id}'>Deal Sayfasına Git ↗</a>\n"
+        "──────────────────\n"
+        "<i>Bu ürün zaten yayında — fiyat daha da düştü</i>"
     )
-
-    log.info(f"[tg-admin] onaylı deal güncelleme bildirimi: deal_id={deal_id} platform={platform}")
-    await _send(ADMIN_TOKEN, ADMIN_CHAT_ID, msg, image_url)
+    await _send(ADMIN_TOKEN, ADMIN_CHAT_ID, msg, product.get("image_url"))
 
 
-async def publish_deal(
-    db,
-    deal_id: int,
-    product: dict,
-    new_price: float,
-    old_price: float,
-    pct: float,
-    short_slug: str,
-):
-    """
-    1) @firsatvakti1 kanalına yayınla
-    2) Aboneleri bildir
-    """
+async def send_admin_alert(message: str):
+    """Admin'e serbest metin uyarısı."""
+    if ADMIN_TOKEN and ADMIN_CHAT_ID:
+        await _send(ADMIN_TOKEN, ADMIN_CHAT_ID, f"⚠️ <b>FırsatVakti Uyarı</b>\n\n{message}")
 
+
+# ── Yayın ─────────────────────────────────────────────────────────────────────
+async def publish_deal(db, deal_id: int, product: dict, new_price: float, old_price: float,
+                       pct: float, short_slug: str):
+    """1) kanala yayınla  2) aboneleri bildir  3) fiyat alarmlarını tetikle."""
     msg = build_deal_message(product, new_price, old_price, pct, short_slug)
     image_url = product.get("image_url")
-
     platform = normalize_platform(product.get("platform"))
 
-    # 1) Kanal bildirimi
     channel_sent = False
     if CHANNEL_TOKEN and CHANNEL_ID:
         channel_sent = await _send(CHANNEL_TOKEN, CHANNEL_ID, msg, image_url)
     else:
-        log.warning("[tg] Kanal token/id eksik")
+        log.warning("[tg] kanal token/id eksik")
 
-    # Başarılı kanal yayınını 24h dedup loğuna kaydet
-    if channel_sent:
-        product_id = product.get("id")
-        if product_id:
-            try:
-                from datetime import datetime
-                now_iso = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
-                db.execute(
-                    "INSERT INTO deal_publish_log(product_id,discount_pct,published_at,deal_id) VALUES(?,?,?,?)",
-                    (product_id, round(pct), now_iso, deal_id)
-                )
-                log.info(f"[tg] 24h dedup kaydedildi: product={product_id} pct={round(pct)}")
-            except Exception as e:
-                log.warning(f"[tg] Dedup log hatası: {e}")
+    # Başarılı kanal yayını 24 saatlik tekrar-önleme günlüğüne yazılır
+    if channel_sent and product.get("id"):
+        try:
+            from datetime import datetime
+            db.execute(
+                "INSERT INTO deal_publish_log(product_id,discount_pct,published_at,deal_id) VALUES(?,?,?,?)",
+                (product["id"], round(pct), datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S"), deal_id))
+        except Exception as e:
+            log.warning(f"[tg] yayın günlüğü hatası: {e}")
 
-    # 2) Aboneler
     subs = db.execute(
-        """
-        SELECT chat_id, min_discount_pct, platforms
-        FROM tg_subscriptions
-        WHERE active=1
-        AND CAST(min_discount_pct AS REAL) <= ?
-        """,
-        (pct,),
-    ).fetchall()
-
+        "SELECT chat_id, min_discount_pct, platforms FROM tg_subscriptions "
+        "WHERE active=1 AND CAST(min_discount_pct AS REAL) <= ?", (pct,)).fetchall()
     tasks = []
-
     for sub in subs:
-        # Admin fırsatı zaten onaylarken görüyor; bot sohbetine (@firsat_vaktibot) kopyası gitmesin
+        # Admin fırsatı onaylarken zaten görüyor; bot sohbetine kopya gitmesin
         if ADMIN_CHAT_ID and str(sub["chat_id"]) == str(ADMIN_CHAT_ID):
             continue
-        plats = (sub["platforms"] or "amazon,trendyol,n11,hepsiburada").split(",")
-
-        plats = [normalize_platform(x) for x in plats]
-
-        if platform not in plats:
-            continue
-
-        tasks.append(
-            _send(CHANNEL_TOKEN, sub["chat_id"], msg, image_url)
-        )
-
+        plats = [normalize_platform(x) for x in (sub["platforms"] or "amazon,trendyol,n11,hepsiburada").split(",")]
+        if platform in plats:
+            tasks.append(_send(CHANNEL_TOKEN, sub["chat_id"], msg, image_url))
     if tasks:
         results = await asyncio.gather(*tasks, return_exceptions=True)
-        ok = sum(1 for r in results if r is True)
-        log.info(f"[tg] Kullanıcı bildirimleri {ok}/{len(tasks)} başarılı")
+        log.info(f"[tg] abone bildirimi {sum(1 for r in results if r is True)}/{len(tasks)} başarılı")
 
     db.execute("UPDATE deals SET active=1 WHERE id=?", (deal_id,))
     db.commit()
 
-    # 3) Anahtar kelimeli fiyat alarmları (yeni tema) — yayın akışını asla bozmasın
-    try:
+    try:   # yeni tema: anahtar kelimeli fiyat alarmları — yayın akışını asla bozmasın
         from price_alerts import notify_price_alerts
         await notify_price_alerts(db, deal_id, product, new_price, old_price, pct)
     except Exception as e:
         log.warning(f"[alarm] fiyat alarmı kontrolü hatası: {e}")
-
-
-async def send_admin_alert(message: str):
-    """
-    Admin'e serbest metin uyarısı gönderir.
-    """
-    if not ADMIN_TOKEN or not ADMIN_CHAT_ID:
-        return
-
-    await _send(
-        ADMIN_TOKEN,
-        ADMIN_CHAT_ID,
-        f"⚠️ <b>FırsatVakti Uyarı</b>\n\n{message}",
-    )

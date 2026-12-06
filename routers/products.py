@@ -2,7 +2,7 @@
 from datetime import datetime, timedelta
 
 from fastapi import APIRouter, BackgroundTasks, Form, HTTPException, Request
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from affiliate import build_affiliate_url, make_short_slug
 from comments import get_product_comments
@@ -14,7 +14,7 @@ from hepsiburada_link import is_hb_short_url, normalize_hb_url, resolve_hb_short
 from scraper_router import (clean_tracking_params, detect_platform, enqueue_url,
                              extract_product_id, extract_url_from_text, is_short_url,
                              is_valid_product_url, normalize_product_url, resolve_short_url)
-from seo_content import build_meta_tags, generate_comparison_data
+from seo_content import build_meta_tags, generate_comparison_data, _cut
 
 from .deps import (
     _GROUP_CHEAPEST_FILTER, _cache_get, _cache_set, _is_rate_limited, _verify_csrf,
@@ -204,9 +204,10 @@ async def dipte(request: Request, platform: str = ""):
         platform = ""
     cards = await _feed(get_db(), "dipte", platform, None)   # yeni tema kartları, puana göre
     cards = sorted(cards, key=lambda c: (c["score"], c["pct"]), reverse=True)
-    meta = {"title": f"Şu An En Düşük Fiyatında Olan {len(cards)} Ürün — Gerçek Fırsatlar | FırsatVakti",
-            "description": ("Fiyat geçmişine göre şu anda tüm zamanların en düşük fiyatında olan ürünler: "
-                            "Amazon, Trendyol, Hepsiburada ve N11'de olağan fiyatının en az %15 altındaki gerçek indirimler.")}
+    meta = {"title": _cut(f"En Düşük Fiyattaki {len(cards)} Ürün — Gerçek Fırsatlar | FırsatVakti", 60),
+            "description": _cut(
+                "Fiyat geçmişine göre şu anda tüm zamanların en düşük fiyatında olan ürünler: "
+                "Amazon, Trendyol, Hepsiburada ve N11'de olağan fiyatının en az %15 altındaki gerçek indirimler.", 160)}
     if platform:
         meta["canonical"] = f"/dipte?platform={platform}"
     return templates.TemplateResponse("dipte.html", {
@@ -224,7 +225,7 @@ async def deals_redirect(request: Request):
 # ── Yeni tema (2026-10-13): puanlı fırsat akışı ───────────────────────────────
 STORE_NAMES = {"amazon": "Amazon", "trendyol": "Trendyol", "hepsiburada": "Hepsiburada",
                "n11": "N11"}
-FEED_TABS = [("one-cikanlar", "Öne Çıkanlar"), ("populer", "Popüler"),
+FEED_TABS = [("one-cikanlar", "Öne Çıkanlar"), ("yeni", "En Yeni"), ("populer", "Popüler"),
              ("sana-ozel", "Sana Özel"), ("dipte", "Şu An Dipte")]
 _TAB_ALIASES = {"all": "one-cikanlar", "top_discount": "one-cikanlar", "cheapest": "one-cikanlar",
                 "today": "one-cikanlar", "most_clicked": "populer"}
@@ -346,6 +347,8 @@ async def _feed(db, tab: str, platform: str, user) -> list:
         cards = await asyncio.to_thread(lambda: _active_deal_cards(get_db(), platform))
         _cache_set(key, cards)
 
+    if tab == "yeni":       # paylaşılma tarihine göre, en yeni üstte
+        return sorted(cards, key=lambda c: (str(c.get("created_at") or ""), c["score"]), reverse=True)
     if tab == "populer":
         return sorted(cards, key=lambda c: (c["click_count"], c["score"]), reverse=True)
     if tab == "sana-ozel":
@@ -420,6 +423,9 @@ async def search(request: Request, q: str = "", page: int = 1, platform: str = "
     import asyncio
     db = get_db()
     q = q.strip()
+    if q.lower().startswith(("http://", "https://")):      # arama kutusuna ürün linki yapıştırıldı (JS kapalıysa)
+        from urllib.parse import quote
+        return RedirectResponse(f"/submit?url={quote(q[:600], safe='')}", status_code=303)
     if platform and platform not in STORE_NAMES:
         platform = ""
     cards = []
@@ -464,7 +470,7 @@ async def search(request: Request, q: str = "", page: int = 1, platform: str = "
 
 
 @router.get("/submit")
-async def submit_get(request: Request):
+async def submit_get(request: Request, url: str = ""):
     user = current_user(request)
     db = get_db()
     ip = get_client_ip(request)
@@ -478,6 +484,7 @@ async def submit_get(request: Request):
         limit = GUEST_DAILY_LIMIT
     return templates.TemplateResponse("submit.html", {
         "request": request, "user": user, "remaining": max(0, limit - count), "limit": limit,
+        "prefill": url[:600],
     })
 
 
@@ -586,12 +593,17 @@ async def submit_post(request: Request, background_tasks: BackgroundTasks,
         await _dispatch_scrape(product_id, url, platform, background_tasks, cross_search_plats=plats)
         log_submit(db, user_id=user["id"], ip=ip, product_id=product_id)
     else:
-        db.execute(
-            "INSERT INTO link_queue(url, platform, user_id, ip, status, submitted_at) VALUES(?,?,?,?,'pending',?)",
-            (clean_url, platform, user["id"] if user else None, ip, now_str())
-        )
-        db.commit()
-        log_submit(db, user_id=user["id"] if user else None, ip=ip)
+        # 2026-12-04: admin onayı kaldırıldı — geçerli ürün linki doğrudan taranır ve kullanıcı
+        # ürün sayfasına yönlendirilir (limitler ve link doğrulaması yukarıda). Eski akış link_queue'ydu.
+        try:
+            product_id = enqueue_url(db, url, platform)
+        except ValueError as e:
+            return templates.TemplateResponse("submit.html", {"request": request, "user": user,
+                                                              "error": str(e), "remaining": remaining, "limit": limit})
+        await _dispatch_scrape(product_id, url, platform, background_tasks)
+        background_tasks.add_task(_run_cross_search, product_id)
+        log_submit(db, user_id=user["id"] if user else None, ip=ip, product_id=product_id)
+        return RedirectResponse(f"/product/{product_id}?eklendi=1", status_code=303)
 
     if user and user["role"] == "admin":
         return templates.TemplateResponse("submit.html", {
@@ -604,6 +616,82 @@ async def submit_post(request: Request, background_tasks: BackgroundTasks,
         "success": f"Linkin alındı! Admin onayından sonra {platform.title()} taranacak.",
         "user": user, "remaining": max(0, limit - count - 1), "limit": limit,
     })
+
+
+def _variant_list_other(db, items, platform: str) -> list:
+    if platform not in ("trendyol", "hepsiburada", "n11"):
+        return []
+    from scraper_router import clean_tracking_params
+    urls = [clean_tracking_params(str(v["url"]), platform) for v in items
+            if isinstance(v, dict) and v.get("kind") == "product" and v.get("url")]
+    known = {}
+    if urls:
+        rows = db.execute(
+            f"""SELECT p.id, p.source_url, p.stock,
+                       (SELECT price_value FROM price_history h WHERE h.product_id = p.id
+                        ORDER BY h.scraped_at DESC, h.id DESC LIMIT 1) AS price
+                FROM products p WHERE p.platform=? AND p.source_url IN ({','.join('?' * len(urls))})""",
+            [platform] + urls).fetchall()
+        known = {r["source_url"]: r for r in rows}
+    out = []
+    for v in items:
+        if not isinstance(v, dict) or not v.get("label"):
+            continue
+        kind = "product" if v.get("kind") == "product" else "size"
+        k = known.get(clean_tracking_params(str(v["url"]), platform)) if kind == "product" and v.get("url") else None
+        out.append({
+            "label": str(v["label"]), "kind": kind, "current": bool(v.get("current")),
+            "available": ((k["stock"] != "Stok Yok") if k and k["stock"] else v.get("available")),
+            "product_id": k["id"] if k else None,
+            "price": (k["price"] if k and k["price"] else v.get("price")),
+            "url": v.get("url") if kind == "product" else None,
+        })
+    return out
+
+
+def _variant_list(db, variants_json, platform: str) -> list:
+    """Ürün varyantları — scraper'ın kaydettiği products.variants JSON'u.
+    Amazon: renk/model (ASIN'li). Trendyol/Hepsiburada/N11: kind="product" (renk/model, ayrı link)
+    ve kind="size" (beden/numara, yalnız liste). Katalogda olan varyant sayfasına ve güncel fiyatına
+    bağlanır. Varyant yoksa ya da tek seçenekse boş liste."""
+    if not variants_json:
+        return []
+    try:
+        import json as _json
+        items = _json.loads(variants_json) if isinstance(variants_json, str) else variants_json
+    except Exception:
+        return []
+    if not isinstance(items, list) or len(items) < 2:
+        return []
+    if platform != "amazon":
+        return _variant_list_other(db, items, platform)
+    asins = [str(v.get("asin")) for v in items if isinstance(v, dict) and v.get("asin")]
+    known = {}
+    if asins:
+        rows = db.execute(
+            f"""SELECT p.id, p.asin_or_id, p.stock,
+                       (SELECT price_value FROM price_history h WHERE h.product_id = p.id
+                        ORDER BY h.scraped_at DESC, h.id DESC LIMIT 1) AS price
+                FROM products p
+                WHERE p.platform = 'amazon' AND p.asin_or_id IN ({','.join('?' * len(asins))})""",
+            asins).fetchall()
+        known = {r["asin_or_id"]: r for r in rows}
+    out = []
+    for v in items:
+        if not isinstance(v, dict) or not v.get("asin"):
+            continue
+        k = known.get(v["asin"])
+        out.append({
+            "label": v.get("label") or v["asin"], "asin": v["asin"],
+            # Stok yalnız katalogda taranan varyant için bilinir. Sayfadaki "seçilebilir"
+            # bilgisi stok değil (2026-11-14 denemesi: seçilemez görünen stokta, seçilebilir
+            # görünen tükenmişti), o yüzden kullanılmaz; bilinmiyorsa None.
+            "current": bool(v.get("current")),
+            "available": (k["stock"] != "Stok Yok") if k and k["stock"] else None,
+            "product_id": k["id"] if k else None,
+            "price": k["price"] if k and k["price"] else None,
+        })
+    return out
 
 
 @router.get("/product/{product_id}")
@@ -630,6 +718,11 @@ async def product_detail(request: Request, product_id: int):
     _refresh_stale_comparison(db, comparison.get("products", []))
     comments_data = get_product_comments(db, product_id)
     meta = build_meta_tags("product", dict(product))
+    # İnce içerik: başlığı boş/çok kısa (<12 karakter, örn. "UP", "Crocs") ürün
+    # sayfaları sitemap'te değil ama doğrudan/eski linkle erişilebiliyor —
+    # bunlara noindex koy (2026-11-24 SEO raporu).
+    if not (product["title"] or "").strip() or len((product["title"] or "").strip()) < 12:
+        meta["robots"] = "noindex, follow"
     user = current_user(request)
     is_watching = bool(user and db.execute(
         "SELECT 1 FROM product_watchlist WHERE user_id=? AND product_id=?",
@@ -644,6 +737,7 @@ async def product_detail(request: Request, product_id: int):
         "comments_data": comments_data, "meta": meta, "pump_warning": _pump_warning(history),
         "is_watching": is_watching, "watcher_count": watcher_count,
         "stock_sales": _stock_sales(db, product_id, user),
+        "variant_list": _variant_list(db, product["variants"], product["platform"]),
     })
 
 
@@ -717,7 +811,8 @@ async def deal_detail(request: Request, deal_id: int):
     db = get_db()
     deal = db.execute("""
         SELECT d.*, p.title, p.image_url, p.description, p.rating,
-               p.review_count, p.platform, p.source_url, p.asin_or_id, p.stock, p.stock_qty
+               p.review_count, p.platform, p.source_url, p.asin_or_id, p.barcode, p.stock, p.stock_qty,
+               p.variants
         FROM deals d JOIN products p ON d.product_id=p.id
         WHERE d.id=? AND d.status IN ('approved', 'expired')
     """, (deal_id,)).fetchone()
@@ -752,6 +847,7 @@ async def deal_detail(request: Request, deal_id: int):
         "pump_warning": _pump_warning(history),
         "is_watching": is_watching, "watcher_count": watcher_count,
         "stock_sales": _stock_sales(db, deal["product_id"], user),
+        "variant_list": _variant_list(db, deal["variants"], deal["platform"]),
     })
 
 
@@ -765,21 +861,52 @@ async def compare_page(request: Request, group_id: int):
     meta = build_meta_tags("comparison", {"name": data["group"]["name"],
                                           "platform_count": data["platform_count"],
                                           "image_url": data["group"].get("image_url")})
+    # İnce içerik: 2'den az geçerli mağaza üyesi olan karşılaştırma sayfaları
+    # sitemap'te değil (generate_sitemap_xml >=2 şartı) ama doğrudan/eski linkle
+    # erişilebiliyor ve başlıkta "(0 Mağaza)"/"(1 Mağaza)" gibi yanıltıcı metin
+    # oluşuyor — ürün sayfalarındaki ince-içerik noindex deseniyle aynı mantık
+    # (2026-11-28 SEO raporu).
+    if data["platform_count"] < 2:
+        meta["robots"] = "noindex, follow"
     return templates.TemplateResponse("compare.html", {
         "request": request, "user": current_user(request), "comparison": data, "meta": meta,
     })
+
+
+SITE_URL = "https://firsatvakti.com"
+_PREVIEW_BOTS = ("whatsapp", "telegrambot", "facebookexternalhit", "facebot", "twitterbot", "slackbot",
+                 "linkedinbot", "discordbot", "skypeuripreview", "viber", "line-poker")
 
 
 @router.get("/go/{slug}")
 async def short_redirect(slug: str, request: Request):
     db = get_db()
     row = db.execute("""
-        SELECT sl.*, d.product_id, d.affiliate_url, p.source_url, p.platform, p.asin_or_id
+        SELECT sl.*, d.product_id, d.affiliate_url, d.new_price, d.old_price, d.discount_pct,
+               p.source_url, p.platform, p.asin_or_id, p.title, p.image_url
         FROM short_links sl JOIN deals d ON sl.deal_id=d.id JOIN products p ON d.product_id=p.id
         WHERE sl.slug=? AND d.status IN ('approved', 'expired')
     """, (slug,)).fetchone()
     if not row:
         raise HTTPException(404, "Link bulunamadı")
+    # Link önizleme botları (WhatsApp, Telegram, Facebook...) yönlendirmeyi takip edip MAĞAZANIN
+    # sayfasını önizler; mağaza bot isteğini engelleyince resim çıkmıyordu. Bota FırsatVakti'nin
+    # kendi önizleme sayfası (og:image = ürün resmi) verilir; gerçek kullanıcı eskisi gibi yönlenir.
+    ua = request.headers.get("user-agent", "").lower()
+    if any(k in ua for k in _PREVIEW_BOTS):
+        from html import escape
+        title = escape(f"%{int(row['discount_pct'] or 0)} İndirim: {(row['title'] or 'Fırsat')[:90]}")
+        desc = escape(f"{int(row['old_price'] or 0):,} TL → {int(row['new_price'] or 0):,} TL".replace(",", "."))
+        img = escape(row["image_url"] or f"{SITE_URL}/static/img/logo.svg")
+        url = f"{SITE_URL}/deal/{row['deal_id']}"
+        page = (f'<!doctype html><html lang="tr"><head><meta charset="utf-8"><title>{title}</title>'
+                f'<meta property="og:type" content="product"><meta property="og:site_name" content="FırsatVakti">'
+                f'<meta property="og:title" content="{title}"><meta property="og:description" content="{desc}">'
+                f'<meta property="og:image" content="{img}"><meta property="og:url" content="{url}">'
+                f'<meta name="twitter:card" content="summary_large_image">'
+                f'<meta http-equiv="refresh" content="0;url={url}"></head>'
+                f'<body><a href="{url}">{title}</a></body></html>')
+        return HTMLResponse(page)
     db.execute(
         "INSERT INTO clicks(deal_id,slug,ip,ua,clicked_at) VALUES(?,?,?,?,?)",
         (row["deal_id"], slug, request.client.host if request.client else "",

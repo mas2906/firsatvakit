@@ -99,10 +99,10 @@ POLL_INTERVAL = int(os.getenv("POLL_INTERVAL_SECS", "1"))
 # Trendyol kataloğu küçük olduğu için (bkz. /admin) daha da düşük — daha önce
 # yüksek concurrency + kısa gecikmeyle blok yemişti.
 PLATFORM_CONCURRENT = {
-    "amazon":      1,   # 2026-11-06: 6→1 (kullanıcı kararı; 6 işçi + her üründe yeni tarayıcı belleği doldurdu). Eski: 2026-11-01: 3→1 — engel ara sayfası (bkz. crawlee_base RL notu)
-    "trendyol":    4,   # 2026-10-16: 1→4 — sayfa süresi beklemeyle üst üste binsin; istek aralığını RL (6-15sn) belirler
-    "hepsiburada": 3,   # 2026-10-31: 2→3
-    "n11":         3,   # 2026-10-31: 2→3
+    "amazon":      1,   # 2026-11-15: 4→1 (engelde paralel çekme yok; önceki: 2026-11-14 (kullanıcı: "Trendyol gibi olsun"): 6→4, Trendyol ile aynı. Önceki: 2026-11-13 gece (kullanıcı kararı, VPN): 3→6 (hız crawlee_base RL: 2-4sn). Önceki: 2→3 (6-9sn). Önceki: 1→2 (8-12sn). Eski: 2026-11-06: 6→1 (kullanıcı kararı; 6 işçi + her üründe yeni tarayıcı belleği doldurdu). Eski: 2026-11-01: 3→1 — engel ara sayfası (bkz. crawlee_base RL notu)
+    "trendyol":    5,   # 2026-11-17: 4→5 (kullanıcı: bir tık hızlansın). 2026-10-16: 1→4: 1→4 — sayfa süresi beklemeyle üst üste binsin; istek aralığını RL (6-15sn) belirler
+    "hepsiburada": 4,   # 2026-11-17: 3→4. 2026-10-31: 2→3
+    "n11":         4,   # 2026-11-17: 3→4. 2026-10-31: 2→3
     "karaca":      2,   # panelden durdurulabilir (VPS durdurulan platforma iş vermez)
 }
 
@@ -199,7 +199,7 @@ async def process_job(job: dict, client: httpx.AsyncClient) -> None:
     # (varsa, session.get timeout=) + Playwright'in kendi ic timeout'u
     # (crawlee_pw_scrape timeout=) + guvenlik payi.
     _timeout = (80 if platform == "trendyol"    else  # PW 65s (curl yok)
-                80 if platform == "amazon"       else  # PW 65s (curl yok)
+                105 if platform == "amazon"      else  # PW 100s (2026-11-14: tam yükleme beklemesi)
                 90 if platform == "n11"          else  # curl 20s + PW 55s
                 90)                                    # hepsiburada: curl 20s + PW 55s
 
@@ -586,7 +586,7 @@ async def main() -> None:
     # Her worker = tek bir eşzamanlı slot (bkz. _worker). Amazon gece
     # saatlerinde (_calc_concurrent) 2 katına çıkabildiği için o kadar worker
     # baştan doğuruyoruz — gündüz fazlalar kendi içlerinde bekleme moduna geçer.
-    worker_counts = {p: (c * 2 if p == "amazon" else c) for p, c in PLATFORM_CONCURRENT.items()}
+    worker_counts = {p: c for p, c in PLATFORM_CONCURRENT.items()}
     clients = {p: httpx.AsyncClient(timeout=15) for p in platforms}
     init_client = httpx.AsyncClient(timeout=15)
     try:

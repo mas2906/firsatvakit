@@ -9,7 +9,7 @@
   "name": {{ product.title | tojson }},
   {% if product.image_url %}"image": {{ product.image_url | tojson }},{% endif %}
   "description": {{ meta.description | tojson }},
-  {% if product.asin_or_id %}"sku": {{ product.asin_or_id | string | tojson }},{% endif %}
+  {% if product.asin_or_id %}"sku": {{ product.asin_or_id | product_code | tojson }},{% endif %}
   {% if product.rating and product.review_count %}"aggregateRating": {"@type":"AggregateRating","ratingValue":"{{ '%.1f'|format(product.rating) }}","reviewCount":"{{ product.review_count }}"},{% endif %}
   {%- set _last_price = history[-1].price_value if history else None %}
   "offers": {
@@ -21,6 +21,17 @@
     "availability": "{% if product.stock and ('tüken' in product.stock|lower or 'yok' in product.stock|lower or product.stock == 'out_of_stock') %}https://schema.org/OutOfStock{% else %}https://schema.org/InStock{% endif %}",
     "seller": {"@type": "Organization", "name": {{ product.platform|title | tojson }}}
   }
+}
+</script>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "BreadcrumbList",
+  "itemListElement": [
+    {"@type":"ListItem","position":1,"name":"Anasayfa","item":"https://firsatvakti.com/"},
+    {"@type":"ListItem","position":2,"name":{{ (product.platform|title ~ ' İndirimleri') | tojson }},"item":"https://firsatvakti.com/?platform={{ product.platform }}"},
+    {"@type":"ListItem","position":3,"name":{{ (product.title or 'Ürün')[:80] | tojson }}}
+  ]
 }
 </script>
 {% endblock %}
@@ -50,6 +61,21 @@
         <h1>{{ product.title or 'Ürün bilgileri yükleniyor...' }}</h1>
       </div>
 
+      {% if not last_price %}
+      <div id="fv-scanning" style="margin:14px 0;padding:14px 16px;border-radius:12px;background:#fffbeb;border:1.5px solid #f59e0b;color:#92400e;font-size:14px;font-weight:600;">
+        ⏳ Ürün taranıyor — fiyat ve fiyat geçmişi hazır olunca burada görünecek.{% if request.query_params.get('eklendi') %} Sayfa kendiliğinden yenilenir, açık bırakabilirsin.{% endif %}
+      </div>
+      {% if request.query_params.get('eklendi') %}
+      <script>
+      (function () {
+        var n = parseInt(sessionStorage.getItem('fvScanTry') || '0', 10);
+        if (n >= 20) return;
+        sessionStorage.setItem('fvScanTry', String(n + 1));
+        setTimeout(function () { location.reload(); }, 15000);
+      })();
+      </script>
+      {% endif %}
+      {% endif %}
       {% if product.rating %}
       <div class="fv-rating"><span aria-hidden="true">{% for i in range(product.rating|int) %}★{% endfor %}</span>{{ "%.1f"|format(product.rating) }}
         {% if product.review_count %}<small>({{ "{:,}".format(product.review_count).replace(",", ".") }} değerlendirme)</small>{% endif %}</div>
@@ -68,11 +94,20 @@
       <a class="fv-btn block lg ghost" href="{{ product.source_url }}" target="_blank" rel="nofollow">{{ store }}'da görüntüle
         <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24" aria-hidden="true" style="margin-left:6px;"><path d="M18 13v6a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h6M15 3h6v6M10 14L21 3"/></svg></a>
 
-      <div class="fv-meta-line"><span>Takibe alınma: {{ product.first_seen_at[:10] if product.first_seen_at else '—' }}</span></div>
+      {% with pid=product.id %}{% include "_watch_button.html" %}{% endwith %}
+
+      <div class="fv-meta-line">
+        <span>Takibe alınma: {{ product.first_seen_at[:10] if product.first_seen_at else '—' }}</span>
+        <span><span id="watcher-count" class="watcher-count-val" data-n="{{ watcher_count }}">{{ watcher_count }}</span> kişi takip ediyor</span>
+      </div>
     </section>
+
+    {% with it=product, date_label="Takibe alınma tarihi", date_value=(product.first_seen_at[:10] if product.first_seen_at else '—') %}{% include "_product_info.html" %}{% endwith %}
 
     {% include "_price_history_chart.html" %}
 
+    {# Diğer mağazalar + varyantlar yan yana iki blok (dar ekranda alt alta) #}
+    {% if (comparison and comparison.products and comparison.products|length > 1) or variant_list %}<div class="fv-cols">{% endif %}
     {% if comparison and comparison.products and comparison.products|length > 1 %}
     <section class="fv-panel">
       <h2>Diğer mağazalarda fiyat {% if comparison.savings %}<span class="fv-chip low">En ucuz: {{ comparison.savings.cheapest_platform|title }}</span>{% endif %}</h2>
@@ -92,6 +127,15 @@
       {% endif %}
     </section>
     {% endif %}
+
+    {% include "_variants.html" %}
+    {% if (comparison and comparison.products and comparison.products|length > 1) or variant_list %}</div>{% endif %}
+
+    {% with it=product %}{% include "_product_description.html" %}{% endwith %}
   </div>
 </div>
+
+{% with pid=product.id %}{% include "_comments.html" %}{% endwith %}
+
+{% include "_detail_scripts.html" %}
 {% endblock %}

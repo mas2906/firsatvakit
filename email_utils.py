@@ -6,6 +6,7 @@ import html as _html
 import os, smtplib
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
+from email.utils import formataddr, parseaddr
 
 SITE_URL = os.getenv("SITE_URL", "https://firsatvakti.com")
 
@@ -23,7 +24,16 @@ def send_email(to: str, subject: str, html_body: str) -> bool:
     try:
         msg = MIMEMultipart("alternative")
         msg["Subject"] = subject
-        msg["From"]    = SMTP_FROM
+        # Gönderen adı: "FırsatVakti" (SMTP_FROM'daki ad kullanılır, yoksa varsayılan). Adres yalnız
+        # zarfta/başlıkta adres olarak durur; alıcı posta kutusunda ad görünür. Türkçe karakterli ad
+        # UTF-8 kodlanır. Gerçek adresi gizlemek için SMTP_FROM'a alan adı adresi (ör.
+        # bildirim@firsatvakti.com) verilmeli; Yandex yalnız kendi hesabı/alias'ı ile göndermeye izin verir.
+        from_name, from_addr = parseaddr(SMTP_FROM)
+        from_addr = from_addr or SMTP_USER
+        from_name = os.getenv("SMTP_FROM_NAME") or from_name or "FırsatVakti"
+        if from_name.lower() == "firsatvakti":
+            from_name = "FırsatVakti"
+        msg["From"]    = formataddr((from_name, from_addr), charset="utf-8")
         msg["To"]      = to
         msg.attach(MIMEText(html_body, "html", "utf-8"))
 
@@ -31,7 +41,7 @@ def send_email(to: str, subject: str, html_body: str) -> bool:
             s.ehlo()
             s.starttls()
             s.login(SMTP_USER, SMTP_PASS)
-            s.sendmail(SMTP_FROM, [to], msg.as_string())
+            s.sendmail(from_addr, [to], msg.as_string())
         print(f"[email] ✔ Gönderildi: {to}")
         return True
     except Exception as e:

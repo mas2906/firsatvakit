@@ -2,6 +2,7 @@
 # -*- coding: utf-8 -*-
 """SEO İçerik — makale, karşılaştırma, sitemap, meta tag — v2."""
 
+import html
 import re
 from datetime import datetime
 from typing import Optional
@@ -111,17 +112,56 @@ def generate_comparison_data(db, group_id):
 
 def _cut(text: str, n: int) -> str:
     """Başlığı kelime ortasından değil, son boşluktan keser ("Kırmız" yerine "Kırmızı"
-    kelimesini tamamen atar)."""
-    text = (text or "").strip()
+    kelimesini tamamen atar).
+    2026-11-27 rapor bulgusu: bazı ürün başlıkları scraper'dan HTML-entity'si zaten
+    kaçışlı geldiği için ("Jack &amp; Jones") Jinja'nın otomatik escape'i ile birleşince
+    <title>/<meta description> içinde "&amp;amp;" olarak ikinci kez kaçışlanıyordu ve
+    bütçe hesabı da bu fazladan karakterleri sayıyordu. html.unescape burada tek
+    kaçışa indirip hem görünümü hem karakter bütçesini düzeltiyor.
+    2026-12-05 rapor bulgusu: bütçe (n) ilk kelimenin kendisinden küçükse `rsplit`
+    boşluk bulamıyor ve fonksiyon kelimeyi ortasından, işaretsiz kesiyordu
+    (örn. "Performance" → "Performanc"). Bu durumda artık son karakter yerine
+    "…" konuyor (bütçe aynı kalıyor, görünüm kelimenin kesildiğini belli ediyor)."""
+    text = html.unescape(text or "").strip()
+    if n <= 0:
+        return ""
     if len(text) <= n:
         return text
-    cut = text[:n].rsplit(" ", 1)[0]
-    return cut.rstrip(" -–—,;:/(&") or text[:n]
+    head = text[:n]
+    # Kelime tam n'de bitiyorsa (bir sonraki karakter boşluk) tam kelime korunur
+    # (A/B test bulgusu: "Gazelle" tam 7 karakterse ve bütçe 7 ise bu olmadan
+    # gereksiz yere "Gazell…" üretiliyordu).
+    if text[n] == " ":
+        cut = head.rstrip(" -–—,;:/(&")
+        if cut:
+            return cut
+    if " " in head:
+        cut = head.rsplit(" ", 1)[0].rstrip(" -–—,;:/(&")
+        if cut:
+            return cut
+    # İlk kelime bile bütçeyi aşıyor: ortadan kesmek yerine "…" ekle.
+    if n <= 1:
+        return text[:n]
+    return text[: n - 1].rstrip(" -–—,;:/(&") + "…"
 
 
 def _loc(platform_name: str) -> str:
     """Bulunma eki: Amazon'da, Trendyol'da, Hepsiburada'da ama N11'de."""
     return "'de" if platform_name.lower() in ("n11", "beymen") else "'da"
+
+
+def _title_cut(prefix: str, text: str, suffix: str, limit: int = 60) -> str:
+    """prefix + kesilmiş(text) + suffix toplamı `limit` karakteri aşmasın
+    (2026-11-24: sabit ek + tam başlık toplamı 60'ı sistematik aşıyordu).
+    2026-12-05 rapor bulgusu: alttaki `max(10, ...)` tabanı, ek (suffix) zaten
+    ≥51 karakter olduğunda (örn. karşılaştırma sayfalarının "En Ucuz Fiyat
+    Karşılaştırma (N Mağaza) | FırsatVakti" eki, 53 karakter) toplamı 60'ın
+    üstüne taşıyordu — örneklenen 500 karşılaştırma sayfasının %26'sı (130/500)
+    60 karakteri aşıyordu (VPS canlı veri, bkz. rapor §Teknik bulgular).
+    Taban kaldırıldı; artık toplam asla `limit`'i aşmıyor (metin kısmı çok
+    kısaldığında `_cut` üstteki "…" uzantısıyla bunu belirtiyor)."""
+    budget = max(0, limit - len(prefix) - len(suffix))
+    return f"{prefix}{_cut(text, budget)}{suffix}"
 
 
 def build_meta_tags(page_type, data=None):
@@ -130,27 +170,54 @@ def build_meta_tags(page_type, data=None):
         t = d.get("title") or "Fırsat"; pct = d.get("discount_pct") or 0; pl = (d.get("platform") or "").title()
         new_p = d.get("new_price"); old_p = d.get("old_price")
         price_str = f"{new_p:.0f} TL (Normal: {old_p:.0f} TL). " if new_p and old_p else ""
-        desc = (f"{_cut(t, 70)} {pl}{_loc(pl)} %{pct:.0f} indirimde! {price_str}"
-                f"En ucuz fiyatı, fiyat geçmişi ve anlık indirim bildirimi FırsatVakti'de.")
-        return {"title": f"%{pct:.0f} İndirim: {_cut(t, 55)} En Ucuz Fiyatı | FırsatVakti",
-                "description": desc[:160],
+        if d.get("active"):
+            prefix, suffix = f"%{pct:.0f} İndirim: ", " En Ucuz Fiyatı | FırsatVakti"
+            desc = (f"{_cut(t, 70)} {pl}{_loc(pl)} %{pct:.0f} indirimde! {price_str}"
+                    f"En ucuz fiyatı, fiyat geçmişi ve anlık indirim bildirimi FırsatVakti'de.")
+        else:
+            # Süresi dolmuş fırsat: "%X İndirim" vaadi yanıltıcı olur, sayfa artık
+            # fiyat geçmişi kaydı olarak değerli (2026-11-23/24 rapor bulgusu).
+            prefix, suffix = "Sona Erdi: ", " Fiyat Geçmişi | FırsatVakti"
+            desc = (f"{_cut(t, 70)} fırsatı sona erdi. {pl}{_loc(pl)}ki fiyat geçmişini incele, "
+                    f"fiyat yeniden düşünce anlık indirim bildirimi al, FırsatVakti'de.")
+        return {"title": _title_cut(prefix, t, suffix, 60),
+                "description": _cut(desc, 160),
                 "og_image": d.get("image_url") or "",
                 "og_type": "product"}
     if page_type == "product":
         t = d.get("title") or "Ürün"; pl = (d.get("platform") or "").title()
-        return {"title": f"{_cut(t, 60)} En Ucuz Fiyatı ve Fiyat Geçmişi | FırsatVakti",
-                "description": (f"{_cut(t, 80)} en ucuz fiyatı, {pl} fiyat geçmişi ve özellikleri. "
-                                f"Fiyat düşünce anlık indirim bildirimi al.")[:160],
+        desc = (f"{_cut(t, 80)} en ucuz fiyatı, {pl} fiyat geçmişi ve özellikleri. "
+                f"Fiyat düşünce anlık indirim bildirimi al.")
+        return {"title": _title_cut("", t, " En Ucuz Fiyatı ve Fiyat Geçmişi | FırsatVakti", 60),
+                "description": _cut(desc, 160),
                 "og_image": d.get("image_url") or ""}
     if page_type == "comparison":
         n = d.get("name") or "Karşılaştırma"; pc = d.get("platform_count") or 0
-        return {"title": f"{_cut(n, 55)} En Ucuz Fiyat Karşılaştırma ({pc} Mağaza) | FırsatVakti",
-                "description": (f"{_cut(n, 70)} en ucuz nerede? Amazon, Trendyol, Hepsiburada ve N11 fiyatlarını "
-                                f"karşılaştır, fiyat geçmişini gör, en uygun fiyata al.")[:160],
+        if pc < 2:
+            # 2'den az üyeli gruplar zaten noindex (2026-11-28 rapor bulgusu) ama
+            # "(0 Mağaza)"/"(1 Mağaza)" gibi yanıltıcı sayı doğrudan/sosyal
+            # paylaşımdaki başlıkta hâlâ görünüyordu (2026-11-28 rapor, madde 5'te
+            # not edilmişti) — bugün (2026-11-29) sayı kaldırılıp nötr başlığa
+            # çevrildi.
+            suffix = " Fiyatı ve Fiyat Geçmişi | FırsatVakti"
+            desc = (f"{_cut(n, 90)} fiyatı ve fiyat geçmişi. Yeni mağaza eklendiğinde "
+                    f"burada fiyat karşılaştırması görünecek.")
+        else:
+            suffix = f" En Ucuz Fiyat Karşılaştırma ({pc} Mağaza) | FırsatVakti"
+            desc = (f"{_cut(n, 70)} en ucuz nerede? Amazon, Trendyol, Hepsiburada ve N11 fiyatlarını "
+                    f"karşılaştır, fiyat geçmişini gör, en uygun fiyata al.")
+        return {"title": _title_cut("", n, suffix, 60),
+                "description": _cut(desc, 160),
                 "og_image": d.get("image_url") or ""}
     if page_type == "article":
-        return {"title": f"{(d.get('title') or '')[:60]} | FırsatVakti Blog",
-                "description": (d.get("summary") or "")[:160], "og_image": d.get("cover_image") or "",
+        # 2026-11-26 rapor bulgusu: blog_detail.html şablonu <title>/og:title'ı
+        # {{ article.title }} — FırsatVakti Blog ile kendi üretiyordu (bu meta.title'ı
+        # hiç kullanmıyordu); o sabit ek + tam başlık toplamı 60'ı HER makalede
+        # (29/29) aşıyordu ve kelime ortasından kesilebiliyordu. Şablon artık
+        # {{ meta.title }} kullanıyor; burada da product/deal/comparison'daki
+        # _title_cut/_cut deseniyle 60 karakter bütçesi garanti ediliyor.
+        return {"title": _title_cut("", d.get("title") or "", " | FırsatVakti Blog", 60),
+                "description": _cut(d.get("summary") or "", 160), "og_image": d.get("cover_image") or "",
                 "og_type": "article"}
     if page_type == "index":
         platform_names = {"amazon": "Amazon", "trendyol": "Trendyol", "hepsiburada": "Hepsiburada", "n11": "N11"}
@@ -163,8 +230,9 @@ def build_meta_tags(page_type, data=None):
                                     f"Fiyat geçmişiyle doğrulanmış gerçek indirimler, en ucuz fiyatlar ve ücretsiz fiyat takibi.")[:160],
                     "og_image": ""}
         return {"title": f"Anlık İndirimler ve Günün Fırsatları{suffix} | FırsatVakti",
-                "description": ("Amazon, Trendyol, Hepsiburada ve N11'deki anlık indirimler, sıcak fırsatlar ve kampanyalar. "
-                                "Fiyat geçmişi, en ucuz fiyat ve ücretsiz Telegram/WhatsApp indirim bildirimi."),
+                "description": _cut(
+                    "Amazon, Trendyol, Hepsiburada ve N11'deki anlık indirimler, sıcak fırsatlar ve kampanyalar. "
+                    "Fiyat geçmişi, en ucuz fiyat ve ücretsiz Telegram/WhatsApp indirim bildirimi.", 160),
                 "og_image": ""}
     return {"title": "FırsatVakti — En Ucuz Fiyatlar, Gerçek İndirimler",
             "description": "Amazon, Trendyol, Hepsiburada, N11 fiyat takibi ve karşılaştırma. Ücretsiz fırsat bildirimi.",
@@ -195,17 +263,29 @@ def generate_sitemap_xml(db, domain="https://firsatvakti.com"):
                      "priority": "0.9" if d["active"] else "0.5",
                      "changefreq": "daily" if d["active"] else "weekly"})
     # Karşılaştırma sayfaları
-    for g in db.execute("SELECT pg.id,pg.updated_at FROM product_groups pg WHERE (SELECT COUNT(*) FROM product_group_members m JOIN products mp ON mp.id=m.product_id WHERE m.group_id=pg.id AND mp.platform NOT IN ('beymen','karaca'))>=2 ORDER BY pg.id DESC LIMIT 5000").fetchall():
+    # 2026-12-06 raporu: LIMIT 5000 iken ≥2 üyeli grup sayısı 10.265'e çıkmıştı,
+    # en eski 5.265 geçerli karşılaştırma sayfası sitemap dışında kalıyordu.
+    # Tavan 11.000'e çıkarıldı (bugünkü sayıya ~%7 pay); toplam sitemap bütçesi
+    # (50.000 adres / 50 MB) hâlâ bol: ürün+karşılaştırma tavanları aynı anda
+    # dolsa bile toplam ~45.600 adres / tahmini ~6,5 MB.
+    for g in db.execute("SELECT pg.id,pg.updated_at FROM product_groups pg WHERE (SELECT COUNT(*) FROM product_group_members m JOIN products mp ON mp.id=m.product_id WHERE m.group_id=pg.id AND mp.platform NOT IN ('beymen','karaca'))>=2 ORDER BY pg.id DESC LIMIT 11000").fetchall():
         urls.append({"loc": f"{domain}/compare/{g['id']}", "lastmod": (g["updated_at"] or "")[:10], "priority": "0.7", "changefreq": "weekly"})
     # Ürün sayfaları — deal'ı olan ürünler /deal/{id}'ye redirect ediyor, sitemap'e
     # redirect eden URL koymak Search Console'da "Yönlendirmeli sayfa" hatası üretir
+    # Not: başlığı <12 karakter olan ürünler (routers/products.py'de noindex,
+    # 2026-11-24 raporu) burada da dışlanıyor — 2026-11-25 raporu: bu eşik önceden
+    # yalnız noindex'te vardı, sitemap'te değildi; noindex sayfa sitemap'te listelenip
+    # crawl bütçesi harcıyordu, eşik burada da eşitlendi.
+    # 2026-12-06 raporu: LIMIT 30000 iken uygun ürün sayısı 32.137'ye çıkmıştı,
+    # en eski 2.137 geçerli ürün sayfası sitemap dışında kalıyordu. Tavan
+    # 34.000'e çıkarıldı (bugünkü sayıya pay); toplam bütçe notu yukarıda.
     for p in db.execute("""
         SELECT p.id, p.last_seen_at FROM products p
-        WHERE p.title IS NOT NULL AND p.title <> ''
+        WHERE p.title IS NOT NULL AND length(trim(p.title)) >= 12
           AND p.platform NOT IN ('beymen','karaca')
           AND NOT EXISTS (SELECT 1 FROM deals d WHERE d.product_id = p.id
                           AND d.status IN ('approved','expired'))
-        ORDER BY p.id DESC LIMIT 30000
+        ORDER BY p.id DESC LIMIT 34000
     """).fetchall():
         urls.append({"loc": f"{domain}/product/{p['id']}", "lastmod": (p["last_seen_at"] or "")[:10], "priority": "0.6", "changefreq": "daily"})
     # Blog makaleleri

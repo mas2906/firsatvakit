@@ -630,6 +630,10 @@ def _title_match_score(title_a: str, title_b: str) -> float:
 
 def _price(text) -> Optional[float]:
     if not text: return None
+    # Birden çok fiyat ("4.199 TL3.984,29 TL") rakam birleştirilmeden okunur, en düşüğü alınır
+    # (eski hata: n11'de 41.993.984 TL gibi milyonluk fiyatlar kaydediliyordu).
+    from scrapers.utils import parse_price_tr_clean
+    return parse_price_tr_clean(str(text).strip(), pick="min")
     text = re.sub(r'[^\d.,]', '', text.strip())
     if not text: return None
     if "," in text and "." in text:

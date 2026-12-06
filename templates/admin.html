@@ -31,7 +31,7 @@
   {% if is_admin %}
 
   <!-- İSTATİSTİK KARTLARI -->
-  <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px;margin-bottom:32px;">
+  <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:8px;margin-bottom:16px;">
     {% for val, label, color in [
       (stats.products, 'Ürün', 'var(--fire)'),
       (stats.pending_links, 'Link Bekliyor', '#f97316'),
@@ -41,22 +41,25 @@
       (stats.users, 'Üye', '#8b5cf6'),
       (stats.clicks, 'Tıklama', '#3b82f6'),
       (stats.queue_pending, 'Kuyrukta', '#ef4444'),
-      (deleted_24h, 'Silinen (24s)', '#6b7280'),
       (stats.errors_24h, 'Hata (24s)', '#dc2626')
     ] %}
-    <div style="background:var(--bg2);border:1.5px solid var(--border);border-radius:14px;padding:16px 20px;text-align:center;"
-         {% if label == 'Silinen (24s)' and deleted_reasons %}title="{% for name, c in deleted_reasons %}{{ name }}: {{ c }}{% if not loop.last %} · {% endif %}{% endfor %}"{% endif %}>
-      <div {% if label == 'Kuyrukta' %}id="queue-count-val"{% elif label == 'Deal Bekliyor' %}data-stat-key="pending_deals"{% elif label == 'Aktif Fırsat' %}data-stat-key="active_deals"{% elif label == 'Ürün' %}data-stat-key="products"{% endif %} style="font-family:'Bebas Neue',sans-serif;font-size:34px;line-height:1;color:{{ color }};">{{ val }}</div>
-      <div style="font-size:11px;color:var(--muted);font-weight:700;text-transform:uppercase;letter-spacing:.5px;margin-top:4px;">{{ label }}</div>
-      {% if label == 'Silinen (24s)' and deleted_reasons %}
-      <div style="font-size:10.5px;color:var(--muted);margin-top:6px;line-height:1.4;">
-        {% for name, c in deleted_reasons[:3] %}{{ name }} {{ c }}{% if not loop.last %} · {% endif %}{% endfor %}
-      </div>
-      {% endif %}
+    <div style="background:var(--bg2);border:1.5px solid var(--border);border-radius:12px;padding:9px 10px;text-align:center;"
+         >
+      <div {% if label == 'Kuyrukta' %}id="queue-count-val"{% elif label == 'Deal Bekliyor' %}data-stat-key="pending_deals"{% elif label == 'Aktif Fırsat' %}data-stat-key="active_deals"{% elif label == 'Ürün' %}data-stat-key="products"{% endif %} style="font-family:'Bebas Neue',sans-serif;font-size:26px;line-height:1;color:{{ color }};">{{ val }}</div>
+      <div style="font-size:10px;color:var(--muted);font-weight:700;text-transform:uppercase;letter-spacing:.4px;margin-top:2px;">{{ label }}</div>
     </div>
     {% endfor %}
   </div>
 
+  <!-- ══ SEKMELER (2026-12-04) ═════════════════════════════ -->
+  <div id="atabs" style="display:flex;gap:4px;border-bottom:1.5px solid var(--border);margin-bottom:22px;flex-wrap:wrap;">
+    <button type="button" class="atab-btn" data-t="firsatlar">⏳ Fırsatlar <span class="atab-badge" data-stat-key="pending_deals" style="background:#f59e0b;">{{ stats.pending_deals }}</span>{% if stats.pending_links %} <span class="atab-badge" style="background:#f97316;" title="Onay bekleyen link">🔗 {{ stats.pending_links }}</span>{% endif %}</button>
+    <button type="button" class="atab-btn" data-t="urunler">📦 Ürünler <span class="atab-badge" style="background:#6366f1;" title="Tarama kuyruğunda">{{ stats.queue_pending }}</span></button>
+    <button type="button" class="atab-btn" data-t="sistem">🔍 Sistem{% if stats.errors_24h %} <span class="atab-badge" style="background:#dc2626;" title="Son 24 saatte hata">{{ stats.errors_24h }}</span>{% endif %}</button>
+    <button type="button" class="atab-btn" data-t="yonetim">👥 Yönetim</button>
+  </div>
+
+  <div class="atab" data-tab="sistem">
   <!-- ══ SCRAPER MONITOR ══════════════════════════════════ -->
   <div id="scraper-monitor" style="background:var(--bg2);border:1.5px solid var(--border);border-radius:18px;padding:20px 24px;margin-bottom:20px;">
     <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;">
@@ -189,6 +192,17 @@
         + ';">' + label + '</button>';
     }
 
+    // Amazon Chrome eklentisi: son istek zamanı ve son sonuç (eklenti kapalıysa kırmızı)
+    function extLine(e) {
+      if (!e || e.mode === 'scraper') return '';
+      var on = e.ext_online;
+      var ago = e.last_seen_s_ago == null ? 'hiç bağlanmadı' : (e.last_seen_s_ago < 90 ? e.last_seen_s_ago + ' sn önce' : Math.round(e.last_seen_s_ago / 60) + ' dk önce');
+      var h = '<div style="border-top:1px dashed var(--border);margin-top:6px;padding-top:4px;">🧩 Eklenti: <b style="color:' + (on ? '#10b981' : '#dc2626') + ';">' + (on ? '● Bağlı' : '● Bağlantı yok') + '</b> (' + ago + ')';
+      if (e.hold_left_s > 0) h += '<br><span style="color:#f97316;font-weight:700;">⏸ Engel askısı: ' + Math.ceil(e.hold_left_s / 60) + ' dk</span>';
+      if (e.last_outcome) h += '<br>Son sonuç: <b style="color:var(--text);">' + escapeHtml(e.last_outcome) + '</b>' + (e.last_outcome_s_ago != null ? ' (' + e.last_outcome_s_ago + ' sn önce)' : '');
+      return h + '</div>';
+    }
+
     function renderMonitor(data) {
       var grid = document.getElementById('monitor-grid');
       var upd  = document.getElementById('monitor-updated');
@@ -243,7 +257,9 @@
             + (d.block_errors_30m > 0 ? ' <span style="color:#dc2626;font-weight:700;">(🚫 ' + d.block_errors_30m + ' blok)</span>' : '')
             + '<br>1sa hata: <b style="color:' + (e1h > 10 ? '#dc2626' : 'var(--text)') + ';">' + e1h + '</b>'
             + ' &nbsp;|&nbsp; 📋 Kuyruk: <b style="color:var(--text);">' + d.queue_pending + '</b>'
+            + (d.queue_priority ? ' <span title="Fırsat / dipte / takip: önce taranır">(⭐ ' + d.queue_priority + ' öncelikli)</span>' : '')
             + (d.daily_sync ? '<div style="border-top:1px dashed var(--border);margin-top:6px;padding-top:4px;">' + syncLines(d.daily_sync) + '</div>' : '')
+            + (p === 'amazon' ? extLine(meta.extension) : '')
             + (d.hold_until && !d.paused ? '<div style="color:#f97316;font-weight:700;">⏸ Engel askısı: '
                 + new Date(d.hold_until * 1000).toLocaleTimeString('tr-TR', {hour: '2-digit', minute: '2-digit'})
                 + '\'e kadar (otomatik)</div>' : '')
@@ -398,6 +414,8 @@
   })();
   </script>
 
+  </div>
+  <div class="atab" data-tab="urunler">
   <!-- ══ TOPLU URL EKLE ════════════════════════════════════ -->
   <div id="bulk-add" style="background:var(--bg2);border:2px solid var(--accent);border-radius:18px;overflow:hidden;margin-bottom:28px;box-shadow:0 4px 20px rgba(99,102,241,.1);">
     <div style="padding:20px 24px;border-bottom:1.5px solid var(--border);display:flex;align-items:center;justify-content:space-between;">
@@ -453,6 +471,8 @@
   })();
   </script>
 
+  </div>
+  <div class="atab on" data-tab="firsatlar">
   <!-- ══ ONAY BEKLEYEN LİNKLER ══════════════════════════════ -->
   {% if pending_links %}
   <div style="background:var(--bg2);border:2px solid #f97316;border-radius:18px;overflow:hidden;margin-bottom:28px;box-shadow:0 4px 20px rgba(249,115,22,.12);">
@@ -471,7 +491,7 @@
           <a href="{{ lq.url }}" target="_blank" style="color:var(--accent);text-decoration:none;">{{ lq.url }}</a>
         </div>
         <div style="font-size:11px;color:var(--muted);margin-top:4px;">
-          {{ lq.username or 'Misafir' }} · {{ lq.submitted_at[:16] }}
+          {{ lq.username or 'Misafir' }} · {{ lq.submitted_at|tr_time }}
         </div>
       </div>
       <div style="display:flex;gap:8px;flex-shrink:0;">
@@ -487,6 +507,8 @@
   </div>
   {% endif %}
 
+  </div>
+  <div class="atab" data-tab="sistem">
   <!-- ══ BEYMEN / KARACA (açılır kapanır, varsayılan kapalı) ═ -->
   {% if scan_total %}
   <details id="scan-deals-box" data-total="{{ scan_total }}" style="background:var(--bg2);border:1.5px solid var(--border);border-radius:18px;overflow:hidden;margin-bottom:28px;">
@@ -511,9 +533,18 @@
   </details>
   {% endif %}
 
+  </div>
   {% endif %}{# /is_admin: istatistik … Beymen/Karaca #}
 
+  <div class="atab on" data-tab="firsatlar">
   <!-- ══ ONAY BEKLEYEN FIRSATLAR ════════════════════════════ -->
+  <div style="display:flex;gap:8px;margin-bottom:16px;flex-wrap:wrap;">
+    {% if is_admin %}<button type="button" class="atab-btn" data-sub="manual" onclick="showDealSub('manual')">✍️ Manuel Fırsat</button>{% endif %}
+    <button type="button" class="atab-btn on" data-sub="pending" onclick="showDealSub('pending')">⏳ Onay Bekleyenler <span class="atab-badge" style="background:#f59e0b;">{{ pending_deals|length }}</span></button>
+    <button type="button" class="atab-btn" data-sub="review" onclick="showDealSub('review')">👀 Bakman Gerekenler <span class="atab-badge" style="background:#6366f1;">{{ review_deals|length }}</span></button>
+    <button type="button" class="atab-btn" data-sub="auto" onclick="showDealSub('auto')">🤖 Otomatik Onaylananlar <span class="atab-badge" style="background:#16a34a;">{{ auto_deals|length }}</span></button>
+  </div>
+  <div id="sub-pending">
   {% if not pending_deals and not is_admin %}
   <div style="background:var(--bg2);border:1.5px solid var(--border);border-radius:18px;padding:28px 24px;margin-bottom:28px;text-align:center;color:var(--muted);font-size:14px;">
     ✓ Şu an onay bekleyen fırsat yok. Yeni fırsatlar geldikçe burada görünür.
@@ -555,12 +586,17 @@
             <span style="background:linear-gradient(135deg,var(--fire),var(--fire2));color:#fff;font-family:'Bebas Neue',sans-serif;font-size:14px;padding:3px 9px;border-radius:7px;">-%{{ d.discount_pct|int }}</span>
           </div>
           <div style="font-size:12px;color:var(--muted);margin-top:4px;">
-            📅 {{ d.created_at[:16] }}
+            📅 {{ d.created_at|tr_time }}
             &nbsp;·&nbsp;
             {% with st=d.stock, qty=d.stock_qty %}{% include "_admin_stock.html" %}{% endwith %}
             &nbsp;·&nbsp;
             <a href="{{ d.source_url }}" target="_blank" style="color:var(--fire);text-decoration:none;font-weight:600;">Orijinal link ↗</a>
           </div>
+          {% if d.admin_note and d.admin_note.startswith('Triaj|') %}{% set tp = d.admin_note.split('|') %}
+          <div style="margin-top:6px;font-size:12px;{% if tp[1]=='suspect' %}color:#b91c1c;{% else %}color:#92400e;{% endif %}">
+            {% if tp[1]=='suspect' %}⚠️ Şüpheli{% else %}🧭 Triaj{% endif %} · puan {{ tp[2] }} — {{ tp[3] }}
+          </div>
+          {% endif %}
         </div>
 
         <!-- Diğer platformda aktif deal uyarısı -->
@@ -605,8 +641,266 @@
     {% endfor %}
   </div>
   {% endif %}
+  </div>{# /sub-pending #}
+
+  <div id="sub-review" style="display:none;">
+    <div style="background:var(--bg2);border:2px solid #6366f1;border-radius:18px;overflow:hidden;margin-bottom:28px;">
+      <div style="padding:16px 24px;border-bottom:1.5px solid var(--border);display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+        <span style="font-size:22px;">👀</span>
+        <h2 style="font-family:'Bebas Neue',sans-serif;font-size:22px;letter-spacing:.5px;color:var(--text);margin:0;">BAKMAN GEREKENLER</h2>
+        <span style="font-size:12px;color:var(--muted);">Telegram özetindeki "senin bakacakların" listesi · puana göre, en fazla 30</span>
+      </div>
+      {% for d in review_deals %}{% set tp = d.admin_note.split('|') %}
+      <div id="rev-row-{{ d.id }}" style="padding:12px 24px;border-top:1px solid var(--border);display:flex;align-items:center;gap:14px;flex-wrap:wrap;">
+        <span style="background:#eef2ff;color:#4338ca;font-weight:800;font-size:13px;padding:4px 9px;border-radius:8px;" title="Triaj puanı">{{ tp[2] }}</span>
+        {% if d.image_url %}<img src="{{ d.image_url }}" alt="" style="width:44px;height:44px;border-radius:8px;object-fit:contain;background:var(--bg3);">{% endif %}
+        <div style="flex:1;min-width:220px;">
+          <a href="/product/{{ d.product_id }}" target="_blank" style="font-size:13px;font-weight:600;color:var(--text);text-decoration:none;">{{ d.title or '(başlık yok)' }}</a>
+          <div style="font-size:11px;color:var(--muted);margin-top:2px;">#{{ d.id }} · {{ d.platform|title }} · {{ d.created_at|tr_time }} — {{ tp[3] }}</div>
+        </div>
+        <span style="font-size:12px;color:var(--muted);text-decoration:line-through;">{{ d.old_price|price_tr }}</span>
+        <span style="font-family:'Bebas Neue',sans-serif;font-size:18px;color:var(--fire);">{{ d.new_price|price_tr }} TL</span>
+        <span style="background:linear-gradient(135deg,var(--fire),var(--fire2));color:#fff;font-family:'Bebas Neue',sans-serif;font-size:14px;padding:3px 9px;border-radius:7px;">-%{{ d.discount_pct|int }}</span>
+        <form method="post" action="/admin/deal/{{ d.id }}/approve" style="display:inline;" onsubmit="return reviewAct(event,{{ d.id }},'approve')">
+          <button type="submit" style="background:#16a34a;color:#fff;border:none;border-radius:8px;padding:6px 12px;font-size:12px;font-weight:700;cursor:pointer;">✓ Onayla</button>
+        </form>
+        <form method="post" action="/admin/deal/{{ d.id }}/reject" style="display:inline;" onsubmit="return reviewAct(event,{{ d.id }},'reject')">
+          <button type="submit" style="background:#fef2f2;color:#dc2626;border:1.5px solid #fecaca;border-radius:8px;padding:6px 12px;font-size:12px;font-weight:700;cursor:pointer;">✗ Reddet</button>
+        </form>
+      </div>
+      {% else %}
+      <div style="padding:24px;text-align:center;color:var(--muted);font-size:13px;">Şu an bakman gereken fırsat yok.</div>
+      {% endfor %}
+    </div>
+  </div>
+
+  <div id="sub-auto" style="display:none;">
+    <div style="background:var(--bg2);border:2px solid #16a34a;border-radius:18px;overflow:hidden;margin-bottom:28px;">
+      <div style="padding:16px 24px;border-bottom:1.5px solid var(--border);display:flex;align-items:center;gap:10px;">
+        <span style="font-size:22px;">🤖</span>
+        <h2 style="font-family:'Bebas Neue',sans-serif;font-size:22px;letter-spacing:.5px;color:var(--text);margin:0;">OTOMATİK ONAYLANAN FIRSATLAR</h2>
+        <span style="font-size:12px;color:var(--muted);">son 50 · triaj kurallarını geçip yayınlananlar</span>
+      </div>
+      {% for d in auto_deals %}
+      <div id="auto-row-{{ d.id }}" style="padding:12px 24px;border-top:1px solid var(--border);display:flex;align-items:center;gap:14px;flex-wrap:wrap;">
+        {% if d.image_url %}<img src="{{ d.image_url }}" alt="" style="width:44px;height:44px;border-radius:8px;object-fit:contain;background:var(--bg3);">{% endif %}
+        <div style="flex:1;min-width:220px;">
+          <a href="/deal/{{ d.id }}" target="_blank" style="font-size:13px;font-weight:600;color:var(--text);text-decoration:none;">{{ d.title or '(başlık yok)' }}</a>
+          <div style="font-size:11px;color:var(--muted);margin-top:2px;">#{{ d.id }} · {{ d.platform|title }} · {{ d.created_at|tr_time }}{% set tp = d.admin_note.split('|') %} · puan {{ tp[2] }} — {{ tp[3] }}</div>
+        </div>
+        <span style="font-family:'Bebas Neue',sans-serif;font-size:18px;color:var(--fire);">{{ d.new_price|price_tr }} TL</span>
+        <span style="background:linear-gradient(135deg,var(--fire),var(--fire2));color:#fff;font-family:'Bebas Neue',sans-serif;font-size:14px;padding:3px 9px;border-radius:7px;">-%{{ d.discount_pct|int }}</span>
+        <form method="post" action="/admin/deal/{{ d.id }}/toggle" style="display:inline;" onsubmit="return handleDealToggle(event, {{ d.id }})">
+          <button type="submit" style="border:none;cursor:pointer;padding:5px 12px;border-radius:8px;font-size:11px;font-weight:700;{% if d.active %}background:#dcfce7;color:#16a34a;{% else %}background:#fef2f2;color:#dc2626;{% endif %}">{% if d.active %}✓ Aktif{% else %}✗ Pasif{% endif %}</button>
+        </form>
+      </div>
+      {% else %}
+      <div style="padding:24px;text-align:center;color:var(--muted);font-size:13px;">Henüz otomatik onaylanan fırsat yok.</div>
+      {% endfor %}
+    </div>
+  </div>
+  {% if is_admin %}
+  <div id="sub-manual" style="display:none;">
+    <div style="background:var(--bg2);border:2px solid var(--fire);border-radius:18px;padding:20px 24px;margin-bottom:28px;max-width:760px;">
+      <h2 style="font-family:'Bebas Neue',sans-serif;font-size:22px;letter-spacing:.5px;color:var(--text);margin:0 0 4px;">✍️ MANUEL FIRSAT PAYLAŞ</h2>
+      <div style="font-size:12px;color:var(--muted);margin-bottom:14px;">Bulduğun indirimin linkini yapıştır; ürün bilgisi gelir, eski ve indirimli fiyatı sen girersin. Yayınla deyince onay beklemeden sitede, Telegram'da ve WhatsApp'ta yayınlanır.</div>
+      <div style="display:flex;gap:8px;align-items:flex-start;">
+        <textarea id="mf-url" rows="3" placeholder="Ürün linki — ya da başka kanaldan gelen fırsat mesajını (fiyatlar + link) olduğu gibi yapıştır" style="flex:1;padding:10px 12px;border-radius:10px;border:1.5px solid var(--border);background:var(--bg);color:var(--text);font-family:inherit;"></textarea>
+        <button type="button" id="mf-get" onclick="mfLookup(false)" style="border:none;cursor:pointer;padding:10px 18px;border-radius:10px;font-weight:700;background:var(--fire);color:#fff;">Getir</button>
+      </div>
+      <div id="mf-msg" style="font-size:12px;margin-top:10px;color:var(--muted);"></div>
+      <div id="mf-card" style="display:none;margin-top:14px;border-top:1px solid var(--border);padding-top:14px;">
+        <div style="display:flex;gap:14px;align-items:center;margin-bottom:12px;">
+          <img id="mf-img" src="" alt="" style="width:72px;height:72px;border-radius:10px;object-fit:contain;background:var(--bg3);">
+          <div style="flex:1;">
+            <div id="mf-title" style="font-size:14px;font-weight:700;color:var(--text);"></div>
+            <div id="mf-meta" style="font-size:12px;color:var(--muted);margin-top:3px;"></div>
+            <button type="button" id="mf-rescan" onclick="mfLookup(true)" style="margin-top:6px;border:1.5px solid var(--border);background:transparent;color:var(--text);cursor:pointer;padding:4px 10px;border-radius:8px;font-size:11px;font-weight:700;">↻ Yeniden tara</button>
+          </div>
+        </div>
+        <div style="display:flex;gap:12px;flex-wrap:wrap;margin-bottom:12px;">
+          <label style="font-size:12px;color:var(--muted);flex:1;min-width:200px;">Satıcı (yanlışsa düzelt)<br><input id="mf-seller" type="text" maxlength="80" style="width:100%;padding:9px 10px;border-radius:10px;border:1.5px solid var(--border);background:var(--bg);color:var(--text);"></label>
+          <label style="font-size:12px;color:var(--muted);flex:1;min-width:200px;">Barkod (yanlışsa düzelt)<br><input id="mf-barcode" type="text" inputmode="numeric" maxlength="14" style="width:100%;padding:9px 10px;border-radius:10px;border:1.5px solid var(--border);background:var(--bg);color:var(--text);"></label>
+          <div style="font-size:12px;color:var(--muted);align-self:flex-end;">Marka: <b id="mf-brand" style="color:var(--text);">—</b></div>
+        </div>
+        <div id="mf-checks" style="display:none;background:#fffbeb;border:1.5px solid #f59e0b;border-radius:10px;padding:10px 12px;margin-bottom:12px;font-size:12px;color:#92400e;">
+          <b>⚠ Veri kontrolü</b>
+          <ul id="mf-checks-list" style="margin:6px 0 8px 18px;padding:0;"></ul>
+          <label style="font-weight:700;cursor:pointer;"><input type="checkbox" id="mf-ack" onchange="mfGate()"> Kontrol ettim, bilgiler doğru</label>
+        </div>
+        <div id="mf-ok" style="display:none;font-size:12px;color:#16a34a;margin-bottom:12px;">✓ Otomatik kontrollerde sorun görünmüyor (yine de satıcı ve barkoda göz at).</div>
+        <div style="display:flex;gap:12px;flex-wrap:wrap;">
+          <label style="font-size:12px;color:var(--muted);">Eski fiyat (indirimsiz) TL<br><input id="mf-old" type="text" inputmode="decimal" oninput="mfCalc()" style="width:150px;padding:9px 10px;border-radius:10px;border:1.5px solid var(--border);background:var(--bg);color:var(--text);"></label>
+          <label style="font-size:12px;color:var(--muted);">İndirimli fiyat TL<br><input id="mf-new" type="text" inputmode="decimal" oninput="mfCalc()" style="width:150px;padding:9px 10px;border-radius:10px;border:1.5px solid var(--border);background:var(--bg);color:var(--text);"></label>
+          <div style="font-size:12px;color:var(--muted);">İndirim oranı<br><span id="mf-pct" style="font-family:'Bebas Neue',sans-serif;font-size:26px;color:var(--fire);">—</span></div>
+        </div>
+        <div style="margin-top:10px;display:flex;gap:12px;flex-wrap:wrap;">
+          <label style="font-size:12px;color:var(--muted);flex:1;min-width:220px;">Not (isteğe bağlı, yalnız panelde)<br><input id="mf-note" type="text" maxlength="200" style="width:100%;padding:9px 10px;border-radius:10px;border:1.5px solid var(--border);background:var(--bg);color:var(--text);"></label>
+          <label style="font-size:12px;color:var(--muted);min-width:150px;">Paylaşan kod ismi (panelde görünür)<br><input id="mf-sharer" type="text" maxlength="20" style="width:100%;padding:9px 10px;border-radius:10px;border:1.5px solid var(--border);background:var(--bg);color:var(--text);"></label>
+          <label style="font-size:12px;color:var(--muted);flex:1;min-width:220px;">Affiliate link (isteğe bağlı)<br><input id="mf-aff" type="text" style="width:100%;padding:9px 10px;border-radius:10px;border:1.5px solid var(--border);background:var(--bg);color:var(--text);"></label>
+        </div>
+        <div id="mf-warn" style="font-size:12px;color:#d97706;margin-top:10px;"></div>
+        <div style="font-size:12px;color:var(--muted);margin-top:12px;">Paylaşılacak mesaj:</div>
+        <pre id="mf-prev" style="white-space:pre-wrap;background:var(--bg3);border-radius:10px;padding:12px;font-size:13px;color:var(--text);margin:4px 0 0;font-family:inherit;">—</pre>
+        <button type="button" id="mf-pub" onclick="mfPublish()" style="margin-top:12px;border:none;cursor:pointer;padding:11px 22px;border-radius:10px;font-weight:700;background:#16a34a;color:#fff;">✅ Onayla ve yayınla</button>
+        <div id="mf-status" style="font-size:13px;font-weight:600;margin-top:10px;min-height:18px;"></div>
+      </div>
+    </div>
+  </div>
+  {% endif %}
+  <script>
+  var _mfPid = null, _mfInfo = null, _mfExisting = false;
+  function _mfNum(s){
+    s=(s||'').replace(/[^0-9.,]/g,'');
+    if(s.indexOf(',')>=0) s=s.replace(/\./g,'').replace(',','.');
+    else if((s.match(/\./g)||[]).length>1 || /\.\d{3}$/.test(s)) s=s.replace(/\./g,'');
+    var v=parseFloat(s); return isFinite(v)&&v>0 ? v : null;
+  }
+  function mfCalc(){
+    var o=_mfNum(document.getElementById('mf-old').value), n=_mfNum(document.getElementById('mf-new').value);
+    var el=document.getElementById('mf-pct'), w=document.getElementById('mf-warn'), msg=[];
+    el.textContent = (o&&n&&n<o) ? '%'+(((o-n)/o*100).toFixed(1)).replace('.',',') : '—';
+    if(o&&n&&n>=o) msg.push('İndirimli fiyat eski fiyattan düşük olmalı.');
+    if(n&&_mfInfo&&_mfInfo.price&&Math.abs(n-_mfInfo.price)/_mfInfo.price>0.01) msg.push('Girdiğin indirimli fiyat sitedeki taranan fiyattan ('+_mfInfo.price+' TL) farklı; ürün sayfasında taranan fiyat görünür.');
+    if(_mfInfo&&_mfInfo.active_deal) msg.push('Bu üründe yayında bir fırsat var; yayınlayınca eskisi pasifleşir.');
+    w.textContent = msg.join(' ');
+    clearTimeout(_mfPT); _mfPT=setTimeout(mfPreview, 400);
+  }
+  var _mfParsed = null, _mfPT = null;
+  function mfParse(text){
+    // Başka kanaldan gelen mesaj: "başlık / 109.999 → 56.759 TL · %48 düştü / karşılaştırma satırları / link"
+    var out={url:null, old:null, nw:null, title:null, note:''};
+    var m=text.match(/https?:\/\/[^\s<>"')]+/); if(m) out.url=m[0];
+    var lines=text.split(/\r?\n/).map(function(s){return s.trim();}).filter(Boolean);
+    var pi=-1;
+    for(var i=0;i<lines.length;i++){
+      var pm=lines[i].match(/([\d.]+(?:,\d+)?)\s*(?:TL)?\s*(?:→|->|➜|➡️?)\s*([\d.]+(?:,\d+)?)\s*TL/i);
+      if(pm){ out.old=pm[1]; out.nw=pm[2]; pi=i; break; }
+    }
+    if(pi>0){ out.title=lines[pi-1]; }
+    if(pi>=0){
+      out.note=lines.slice(pi+1).filter(function(s){ return !/^https?:/.test(s) && !/cihaz\s*:/i.test(s) && !/de aç\b/i.test(s); }).join(' · ').slice(0,200);
+    }
+    return out;
+  }
+  async function mfPreview(){
+    var pre=document.getElementById('mf-prev');
+    var o=_mfNum(document.getElementById('mf-old').value), n=_mfNum(document.getElementById('mf-new').value);
+    if(!_mfPid||!o||!n||n>=o){ pre.textContent='—'; return; }
+    var r=await fetch('/admin/manual/preview?product_id='+_mfPid+'&old_price='+o+'&new_price='+n), j=await r.json().catch(function(){return {};});
+    pre.textContent = j.ok ? j.text : '—';
+  }
+  async function mfLookup(rescan){
+    var raw=document.getElementById('mf-url').value.trim(), msg=document.getElementById('mf-msg');
+    if(!raw){ msg.textContent='Link ya da mesajı yapıştır.'; return; }
+    document.getElementById('mf-card').style.display='none'; _mfPid=null; _mfInfo=null;
+    _mfParsed=mfParse(raw);
+    var url=_mfParsed.url;
+    if(!url){ msg.textContent='❌ Mesajda ürün linki yok. Linki de mesajın altına yapıştır.'; return; }
+    msg.textContent='Sistemde aranıyor…';
+    var fd=new FormData(); fd.append('url',url); if(rescan===true) fd.append('rescan','1');
+    var r=await fetch('/admin/manual/lookup',{method:'POST',body:fd}), j=await r.json().catch(function(){return {};});
+    if(!j.ok){ msg.textContent='❌ '+(j.error||'Hata'); return; }
+    _mfPid=j.product_id; _mfExisting=j.existed;
+    var note = j.existed
+      ? ('✓ Bu ürün sistemde zaten var (#'+j.product_id+(j.matched_by==='id'?', ürün kimliğiyle eşleşti: '+j.existing_url:'')+'); yeni kayıt açılmadı. '+(j.refreshed?'Veri eski olduğu için yeniden taranıyor…':'Kayıtlı veri kullanılıyor.'))
+      : 'Sistemde yok, ürün ekleniyor ve taranıyor (1-2 dk sürebilir)…';
+    msg.textContent=note;
+    for(var i=0;i<60;i++){
+      var pr=await fetch('/admin/manual/product/'+_mfPid), pj=await pr.json();
+      var fresh = !j.refreshed || (pj.scraped_at && pj.scraped_at!==j.prev_scraped_at);
+      if(pj.ok && pj.ready && (j.existed ? fresh : i>=1)){ mfShow(pj); msg.textContent=j.existed?note.replace(/ Veri eski[^…]*…/,' Güncel veri alındı.'):''; return; }
+      if(j.existed && !j.refreshed && pj.ok && pj.ready){ mfShow(pj); return; }
+      await new Promise(function(res){setTimeout(res,3000);});
+    }
+    if(j.existed){ var pr2=await fetch('/admin/manual/product/'+_mfPid), pj2=await pr2.json();
+      if(pj2.ok){ mfShow(pj2); msg.textContent=note.replace(/ Veri eski[^…]*…/,' Yeni tarama gelmedi, kayıtlı veri gösteriliyor (kontrol uyarılarına bak).'); return; } }
+    msg.textContent='⏳ Ürün henüz taranamadı. Biraz sonra "Getir"e tekrar bas.';
+  }
+  function mfShow(p){
+    _mfInfo=p;
+    document.getElementById('mf-msg').textContent='';
+    document.getElementById('mf-img').src=p.image_url||'';
+    document.getElementById('mf-title').textContent=p.title||'';
+    document.getElementById('mf-meta').textContent=p.platform+' · taranan fiyat: '+(p.price!=null?p.price+' TL':'yok')+' · '+(p.stock||'')+' · #'+p.product_id;
+    var ps=_mfParsed||{};
+    document.getElementById('mf-new').value = ps.nw ? ps.nw : (p.price!=null ? String(p.price).replace('.',',') : '');
+    document.getElementById('mf-old').value = ps.old || '';
+    document.getElementById('mf-note').value = ps.note || '';
+    document.getElementById('mf-seller').value = p.seller || '';
+    document.getElementById('mf-barcode').value = p.barcode || '';
+    document.getElementById('mf-brand').textContent = p.brand || '—';
+    var ul=document.getElementById('mf-checks-list'); ul.innerHTML='';
+    (p.checks||[]).forEach(function(c){ var li=document.createElement('li'); li.textContent=c; ul.appendChild(li); });
+    document.getElementById('mf-checks').style.display = (p.checks||[]).length ? '' : 'none';
+    document.getElementById('mf-ok').style.display = (p.checks||[]).length ? 'none' : '';
+    document.getElementById('mf-ack').checked=false; mfGate();
+    if(!document.getElementById('mf-sharer').value){ fetch('/admin/manual/sharer').then(function(r){return r.json();}).then(function(j){ if(j.ok) document.getElementById('mf-sharer').value=j.code; }).catch(function(){}); }
+    document.getElementById('mf-card').style.display='';
+    mfCalc(); mfPreview();
+  }
+  function mfStatus(t,color){ var e=document.getElementById('mf-status'); e.textContent=t||''; e.style.color=color||'var(--muted)'; }
+  function mfGate(){
+    // Düğme hiçbir zaman devre dışı bırakılmaz (tepkisiz görünüyordu); eksik onay tıklanınca açıkça söylenir.
+    var need=_mfInfo && (_mfInfo.checks||[]).length>0, b=document.getElementById('mf-pub');
+    var ok=!need || document.getElementById('mf-ack').checked;
+    b.style.opacity=ok?'1':'.6';
+    mfStatus(ok?'':'⚠ Yayınlamak için üstteki sarı kutuda "Kontrol ettim, bilgiler doğru" kutusunu işaretle.', '#d97706');
+  }
+  async function mfPublish(){
+    var o=_mfNum(document.getElementById('mf-old').value), n=_mfNum(document.getElementById('mf-new').value);
+    var b=document.getElementById('mf-pub');
+    if(!_mfPid){ mfStatus('❌ Önce ürünü getir.','#dc2626'); return; }
+    if(!o||!n){ mfStatus('❌ Eski ve indirimli fiyatı gir.','#dc2626'); return; }
+    if(n>=o){ mfStatus('❌ İndirimli fiyat eski fiyattan düşük olmalı.','#dc2626'); return; }
+    var need=_mfInfo && (_mfInfo.checks||[]).length>0;
+    if(need && !document.getElementById('mf-ack').checked){
+      mfStatus('❌ Önce sarı kutudaki "Kontrol ettim, bilgiler doğru" kutusunu işaretle.','#dc2626');
+      var c=document.getElementById('mf-checks'); if(c&&c.scrollIntoView) c.scrollIntoView({behavior:'smooth',block:'center'});
+      return;
+    }
+    if(b.dataset.busy==='1') return;
+    b.dataset.busy='1'; var label=b.textContent; b.textContent='⏳ Yayınlanıyor…'; b.style.opacity='.6';
+    mfStatus('Yayınlanıyor, Telegram ve WhatsApp gönderimi birkaç saniye sürebilir…');
+    try{
+      var fd=new FormData(); fd.append('product_id',_mfPid); fd.append('old_price',String(o)); fd.append('new_price',String(n));
+      fd.append('note',document.getElementById('mf-note').value); fd.append('affiliate_url',document.getElementById('mf-aff').value);
+      fd.append('seller',document.getElementById('mf-seller').value); fd.append('barcode',document.getElementById('mf-barcode').value);
+      fd.append('ack',document.getElementById('mf-ack').checked?'1':''); fd.append('sharer',document.getElementById('mf-sharer').value);
+      var r=await fetch('/admin/manual/publish',{method:'POST',body:fd}), j=await r.json().catch(function(){return {};});
+      if(!j.ok){ mfStatus('❌ '+(j.error||j.detail||('Sunucu hatası ('+r.status+')')),'#dc2626'); return; }
+      mfStatus('✅ Yayınlandı, yönlendiriliyor…','#16a34a');
+      window.location.href=j.redirect||'/admin';
+    }catch(e){
+      mfStatus('❌ Bağlantı hatası: '+e.message+'. Yayınlanıp yayınlanmadığını "Otomatik Onaylananlar/Onay Bekleyenler" listesinden kontrol et.','#dc2626');
+    }finally{
+      b.dataset.busy=''; b.textContent=label; mfGateQuiet();
+    }
+  }
+  function mfGateQuiet(){
+    var need=_mfInfo && (_mfInfo.checks||[]).length>0;
+    document.getElementById('mf-pub').style.opacity=(!need||document.getElementById('mf-ack').checked)?'1':'.6';
+  }
+  function showDealSub(k){
+    ['manual','pending','review','auto'].forEach(function(n){ var e=document.getElementById('sub-'+n); if(e) e.style.display = k===n ? '' : 'none'; });
+    document.querySelectorAll('[data-sub]').forEach(function(b){ b.classList.toggle('on', b.dataset.sub===k); });
+    try{ localStorage.setItem('dealSub', k); }catch(e){}
+  }
+  function reviewAct(e,id,kind){
+    var r = kind==='approve' ? handleDealApprove(e,id) : handleDealReject(e,id);
+    var n=0, t=setInterval(function(){
+      n++; var row=document.getElementById('rev-row-'+id);
+      if((!document.getElementById('deal-card-'+id) && n>=4) || n>40){ clearInterval(t); if(row) row.remove(); }
+    }, 500);
+    return r;
+  }
+  try{ var _ds=localStorage.getItem('dealSub'); if(_ds==='auto'||_ds==='review'||(_ds==='manual'&&document.getElementById('sub-manual'))) showDealSub(_ds); }catch(e){}
+  </script>
+
+  </div>
 
   {% if is_admin %}
+  <div class="atab" data-tab="yonetim">
 
   <!-- ══ KULLANICILAR VE YETKİLER (2026-11-13) ═══════════════ -->
   <details id="users-box" style="background:var(--bg2);border:1.5px solid var(--border);border-radius:18px;overflow:hidden;margin-bottom:28px;">
@@ -638,7 +932,7 @@
             <td style="padding:8px 16px;color:var(--muted);font-size:12px;">#{{ u.id }}</td>
             <td style="padding:8px 16px;font-weight:600;color:var(--text);">{{ u.username }}{% if u.google %} <span style="font-size:10px;color:var(--muted);">(Google)</span>{% endif %}</td>
             <td style="padding:8px 16px;color:var(--muted);font-size:12px;">{{ u.email }}</td>
-            <td style="padding:8px 16px;color:var(--muted);font-size:12px;">{{ (u.created_at or '')[:10] }}</td>
+            <td style="padding:8px 16px;color:var(--muted);font-size:12px;">{{ u.created_at|tr_time(true) }}</td>
             <td style="padding:8px 16px;">
               {% if u.id == user.id %}
               <span style="font-size:12px;font-weight:700;color:var(--fire);">Yönetici (sen)</span>
@@ -658,10 +952,12 @@
     </div>
   </details>
 
+  </div>
+  <div class="atab on" data-tab="firsatlar">
   <!-- SON FIRTASLAR + SİL -->
   <div style="background:var(--bg2);border:1.5px solid var(--border);border-radius:18px;overflow:hidden;margin-bottom:28px;">
     <div style="padding:20px 24px;border-bottom:1.5px solid var(--border);display:flex;align-items:center;justify-content:space-between;">
-      <h2 style="font-family:'Bebas Neue',sans-serif;font-size:22px;letter-spacing:.5px;color:var(--text);margin:0;">Son Fırsatlar</h2>
+      <h2 style="font-family:'Bebas Neue',sans-serif;font-size:22px;letter-spacing:.5px;color:var(--text);margin:0;">Aktif Fırsatlar</h2>
       <span style="font-size:12px;color:var(--muted);font-weight:600;">{{ recent_deals|length }} kayıt</span>
     </div>
     <div style="overflow-x:auto;">
@@ -674,6 +970,7 @@
             <th style="padding:10px 16px;text-align:right;font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.5px;">Fiyat</th>
             <th style="padding:10px 16px;text-align:right;font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.5px;">İndirim</th>
             <th style="padding:10px 16px;text-align:center;font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.5px;">Durum</th>
+            <th style="padding:10px 16px;text-align:center;font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.5px;">Zaman (TR)</th>
             <th style="padding:10px 16px;text-align:center;font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.5px;">İşlem</th>
           </tr>
         </thead>
@@ -685,6 +982,7 @@
               <a href="/deal/{{ d.id }}" style="color:var(--text);text-decoration:none;font-weight:500;display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical;overflow:hidden;" target="_blank">
                 {{ d.title or '(başlık yok)' }}
               </a>
+              {% if d.admin_note and d.admin_note.startswith('Manuel') %}{% set mp = d.admin_note.split('|') %}<div style="font-size:11px;color:var(--muted);margin-top:2px;">✍️ Manuel · paylaşan: <b style="color:var(--text);">{{ mp[1] if mp|length > 2 else '—' }}</b>{% if mp|length > 2 and mp[2] %} · {{ mp[2] }}{% elif mp|length == 2 %} · {{ mp[1] }}{% endif %}</div>{% endif %}
             </td>
             <td style="padding:12px 16px;">
               <span style="font-size:11px;font-weight:700;padding:3px 9px;border-radius:6px;" class="badge-{{ d.platform }}">
@@ -704,6 +1002,7 @@
                 </button>
               </form>
             </td>
+            <td style="padding:12px 16px;text-align:center;font-size:12px;color:var(--muted);white-space:nowrap;">{{ d.created_at|tr_time }}</td>
             <td style="padding:12px 16px;text-align:center;">
               <div style="display:flex;gap:6px;justify-content:center;">
                 <a href="/deal/{{ d.id }}" target="_blank" style="padding:5px 10px;background:var(--bg3);border-radius:7px;font-size:11px;font-weight:700;color:var(--text);text-decoration:none;">👁</a>
@@ -719,6 +1018,8 @@
     </div>
   </div>
 
+  </div>
+  <div class="atab" data-tab="urunler">
   <!-- ÜRÜN LİSTESİ -->
   <div id="products" style="background:var(--bg2);border:1.5px solid var(--border);border-radius:18px;overflow:hidden;margin-bottom:28px;">
     <div style="padding:20px 24px;border-bottom:1.5px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;">
@@ -797,7 +1098,7 @@
               <span style="background:var(--bg3);color:var(--muted);font-size:11px;font-weight:700;padding:3px 9px;border-radius:6px;">⏸ Bekliyor</span>
               {% endif %}
             </td>
-            <td style="padding:10px 16px;font-size:12px;color:var(--muted);">{{ q.created_at }}</td>
+            <td style="padding:10px 16px;font-size:12px;color:var(--muted);">{{ q.created_at|tr_time }}</td>
           </tr>
           {% endfor %}
         </tbody>
@@ -805,6 +1106,8 @@
     </div>
   </div>
 
+  </div>
+  <div class="atab" data-tab="sistem">
   <!-- ══ SCRAPER HATA LOGLARI ════════════════════════════════ -->
   {% if scraper_errors %}
   <div style="background:var(--bg2);border:1.5px solid var(--border);border-radius:18px;overflow:hidden;margin-top:28px;">
@@ -853,7 +1156,7 @@
               {% else %}—{% endif %}
             </td>
             <td style="padding:8px 14px;color:#dc2626;max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="{{ e.error_msg }}">{{ e.error_msg }}</td>
-            <td style="padding:8px 14px;color:var(--muted);white-space:nowrap;">{{ e.occurred_at[:16] }}</td>
+            <td style="padding:8px 14px;color:var(--muted);white-space:nowrap;">{{ e.occurred_at|tr_time }}</td>
             <td style="padding:8px 14px;white-space:nowrap;">
               {% if e.product_id %}
               <form method="post" action="/admin/product/{{ e.product_id }}/clear-errors" data-ajax="err-product" data-pid="{{ e.product_id }}" data-msg="✓ Hatalar silindi" style="display:inline;margin:0;">
@@ -872,11 +1175,18 @@
   </div>
   {% endif %}
 
+  </div>
   {% endif %}{# /is_admin: kullanıcılar … hata logları #}
 
 </div>
 
 <style>
+.atab { display:none; }
+.atab.on { display:block; }
+.atab-btn { background:none;border:none;border-bottom:3px solid transparent;margin-bottom:-1.5px;padding:10px 16px;font-family:'DM Sans',sans-serif;font-size:14px;font-weight:700;color:var(--muted);cursor:pointer; }
+.atab-btn:hover { color:var(--text); }
+.atab-btn.on { color:var(--fire);border-bottom-color:var(--fire); }
+.atab-badge { display:inline-block;min-width:18px;padding:1px 7px;border-radius:10px;color:#fff;font-size:11px;font-weight:700;text-align:center;vertical-align:1px; }
 @keyframes spin { to { transform: rotate(360deg); } }
 #wa-modal { display:none; position:fixed; inset:0; background:rgba(0,0,0,.55); z-index:9999; align-items:center; justify-content:center; }
 #wa-modal.show { display:flex; }
@@ -1358,6 +1668,32 @@ function shareWa(e) {
     }
     inp.value = getCsrf();
   }, true);
+})();
+</script>
+<script>
+// Admin sekmeleri (2026-12-04): editör sekme çubuğunu görmez, yalnız Fırsatlar paneli açık kalır.
+(function () {
+  var bar = document.getElementById('atabs');
+  if (!bar) return;
+  var tabs = ['firsatlar', 'urunler', 'sistem', 'yonetim'];
+  var anchorTab = { 'products': 'urunler', 'bulk-add': 'urunler', 'users-box': 'yonetim',
+                    'scan-deals-box': 'sistem', 'scraper-monitor': 'sistem' };
+  function show(t, remember) {
+    document.querySelectorAll('.atab').forEach(function (el) { el.classList.toggle('on', el.getAttribute('data-tab') === t); });
+    bar.querySelectorAll('.atab-btn').forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-t') === t); });
+    if (remember) { try { localStorage.setItem('adminTab', t); } catch (e) {} }
+  }
+  bar.addEventListener('click', function (e) {
+    var b = e.target.closest('.atab-btn');
+    if (b) { show(b.getAttribute('data-t'), true); history.replaceState(null, '', location.pathname + location.search); }
+  });
+  var h = (location.hash || '').replace('#', '');
+  var t = anchorTab[h] || (/^deal-card-/.test(h) ? 'firsatlar' : '');
+  if (!t && new URLSearchParams(location.search).get('q')) t = 'urunler';   // ürün araması
+  if (!t) { try { t = localStorage.getItem('adminTab') || ''; } catch (e) {} }
+  if (tabs.indexOf(t) < 0) t = 'firsatlar';
+  show(t, false);
+  if (h && document.getElementById(h)) document.getElementById(h).scrollIntoView();
 })();
 </script>
 {% endblock %}

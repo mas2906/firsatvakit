@@ -51,9 +51,33 @@ def _price_tr(value):
         return value
 
 
+def _tr_time(value, date_only: bool = False):
+    """Veritabanındaki UTC zaman damgasını Türkiye saatine (UTC+3, yaz saati yok) çevirip gösterir.
+    Saklama UTC kalır; yalnız ekranda +3 saat eklenir. Çözülemezse değeri olduğu gibi döndürür."""
+    if not value:
+        return ""
+    try:
+        from datetime import timedelta
+        dt = datetime.strptime(str(value)[:19], "%Y-%m-%d %H:%M:%S") + timedelta(hours=3)
+        return dt.strftime("%Y-%m-%d" if date_only else "%Y-%m-%d %H:%M")
+    except Exception:
+        return str(value)[:16]
+
+
+templates.env.filters["tr_time"] = _tr_time
 templates.env.filters["time_ago"] = _time_ago
 templates.env.filters["hours_since"] = _hours_since
 templates.env.filters["price_tr"] = _price_tr
+
+
+def _product_code(v):
+    """Ürün kodu gösterimi: Hepsiburada '...-pm-HBC000…' linklerinden gelen 'pm-' öneki (satıcı-ürün
+    işareti, kodun parçası değil) gösterilmez. Veritabanındaki değer değişmez (eşleşme bozulmasın)."""
+    s = str(v or "")
+    return s[3:] if s[:3].lower() == "pm-" else s
+
+
+templates.env.filters["product_code"] = _product_code
 
 
 def _price_short(value):

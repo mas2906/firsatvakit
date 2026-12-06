@@ -1,0 +1,9 @@
+{# Ortak takip düğmesi. Gerekli: pid (ürün id), user, is_watching #}
+{% if user %}
+<button type="button" id="watch-btn" class="fv-btn block {{ 'ghost' if is_watching else 'accent' }}"
+        data-pid="{{ pid }}" data-watching="{{ '1' if is_watching else '0' }}">
+  {% if is_watching %}Takip ediliyor{% else %}Fiyat düşünce haber ver{% endif %}
+</button>
+{% else %}
+<a href="/auth" class="fv-btn block ghost">Giriş yap, fiyat düşünce haber verelim</a>
+{% endif %}

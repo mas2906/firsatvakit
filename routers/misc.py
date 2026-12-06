@@ -128,6 +128,13 @@ async def blog_detail_page(request: Request, slug: str):
     if not article:
         raise HTTPException(404, "Yazı bulunamadı")
     meta = build_meta_tags("article", article)
+    # Taslak (draft) makaleler /blog listesinde ve sitemap'te yok ama doğrudan
+    # slug URL'siyle 200 dönüyor; şimdiye kadar robots meta'sı da "index, follow"
+    # geliyordu — bir yerden linklenirse/keşfedilirse indexlenebiliyordu.
+    # Yayınlanmamış makaleler ürün/karşılaştırma sayfalarındaki ince-içerik
+    # noindex deseniyle aynı şekilde noindex edilir (2026-11-28 SEO raporu).
+    if (article.get("status") or "") != "published":
+        meta["robots"] = "noindex, follow"
     return templates.TemplateResponse("blog_detail.html", {
         "request": request, "user": current_user(request), "article": article, "meta": meta,
     })

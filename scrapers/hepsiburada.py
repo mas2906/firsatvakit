@@ -81,6 +81,11 @@ def _hb_price_from_state(ps: dict) -> Optional[float]:
 
 
 def _hb_parse_html(html: str) -> Optional[dict]:
+    from scrapers.variants import attach
+    return attach(_hb_parse_html_core(html), html, "hepsiburada")
+
+
+def _hb_parse_html_core(html: str) -> Optional[dict]:
     title = price = image_url = None
     rating = review_count = None
     stock = "Bilinmiyor"

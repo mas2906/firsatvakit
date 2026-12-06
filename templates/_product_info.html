@@ -1,0 +1,16 @@
+{# Ortak "Ürün bilgileri" kutusu — deal.html ve product.html aynı alanları gösterir.
+   Gerekli: it (deal veya product), date_label, date_value, watcher_count #}
+{% set stock_txt = it.stock if it.stock and it.stock|lower not in ('unknown', 'bilinmiyor') else 'Bilinmiyor' %}
+<section class="fv-panel">
+  <h2>Ürün bilgileri</h2>
+  <dl class="fv-kv">
+    <div><dt>Mağaza</dt><dd>{{ it.platform|title }}</dd></div>
+    <div><dt>Stok durumu</dt><dd class="{{ 'bad' if stock_txt == 'Stok Yok' else ('good' if stock_txt != 'Bilinmiyor' else '') }}">{{ stock_txt }}{% if stock_txt not in ('Stok Yok', 'Bilinmiyor') and it.stock_qty is number and it.stock_qty > 0 %} ({{ it.stock_qty }} adet){% endif %}</dd></div>
+    {% if it.rating %}<div><dt>Puan</dt><dd>{{ "%.1f"|format(it.rating) }} / 5</dd></div>{% endif %}
+    {% if it.review_count %}<div><dt>Değerlendirme</dt><dd>{{ "{:,}".format(it.review_count).replace(",", ".") }}</dd></div>{% endif %}
+    <div><dt>Takip eden</dt><dd><span class="watcher-count-val">{{ watcher_count }}</span> kişi</dd></div>
+    {% if it.asin_or_id %}<div><dt>Ürün kodu</dt><dd>{{ it.asin_or_id|product_code }}</dd></div>{% endif %}
+    {% if it.barcode %}<div><dt>Barkod</dt><dd>{{ it.barcode }}</dd></div>{% endif %}
+    <div><dt>{{ date_label }}</dt><dd>{{ date_value }}</dd></div>
+  </dl>
+</section>

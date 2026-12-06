@@ -17,7 +17,7 @@ load_dotenv()
 
 from db import init_db
 from security import get_secret_key
-from routers import admin, api, auth, misc, products
+from routers import admin, api, auth, ext_worker, misc, products
 
 
 @asynccontextmanager
@@ -74,6 +74,7 @@ app.include_router(auth.router)
 app.include_router(products.router)
 app.include_router(admin.router)
 app.include_router(api.router)
+app.include_router(ext_worker.router)
 app.include_router(misc.router)
 
 # ── Google Search Console domain doğrulama ────────────────────

@@ -43,6 +43,12 @@ try {
 
     $old = Get-ChildItem $Dest -Filter 'firsatvakti_*.sql.gz' | Sort-Object LastWriteTime -Descending | Select-Object -Skip $Keep
     foreach ($f in $old) { Remove-Item $f.FullName -Force; Write-Log "eski yedek silindi: $($f.Name)" }
+    # WSL (Ubuntu) kopyasi: ~/db_yedek, ozet dogrulanir, son 8 dosya saklanir
+    $wslSrc = '/mnt/d/firsatvakti_new/backups/db/' + $name
+    $wslCmd = "mkdir -p ~/db_yedek && cp -f '$wslSrc' ~/db_yedek/$name && echo '$remoteHash  $name' > ~/db_yedek/$name.sha256 && (cd ~/db_yedek && sha256sum -c $name.sha256 >/dev/null) && (ls -1t ~/db_yedek/firsatvakti_*.sql.gz | tail -n +$($Keep + 1) | xargs -r -I{} sh -c 'rm -f {} {}.sha256')"
+    & wsl.exe -d Ubuntu -e bash -c $wslCmd
+    if ($LASTEXITCODE -ne 0) { throw "WSL kopyasi basarisiz (kod $LASTEXITCODE)" }
+    Write-Log "WSL'e kopyalandi ve dogrulandi: ~/db_yedek/$name"
     exit 0
 } catch {
     Write-Log "HATA: $_"

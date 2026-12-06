@@ -58,7 +58,7 @@
     <div>
       {% if show_hero %}<h2>İndirime giren ürünler</h2>{% else %}
       <h1>{% if platform %}{{ stores[platform] }} indirimleri ve günün fırsatları{% else %}Anlık indirimler ve günün fırsatları{% endif %}</h1>{% endif %}
-      <p>{% if tab == 'populer' %}En çok tıklanan fırsatlar.{% else %}FırsatVakti Puanı'na göre sıralı: 30 günlük ortalamaya göre indirim, tüm zamanların en düşüğü, diğer mağazalardaki fiyat ve temiz fiyat geçmişi.{% endif %}</p>
+      <p>{% if tab == 'populer' %}En çok tıklanan fırsatlar.{% elif tab == 'yeni' %}Paylaşılma tarihine göre: en yeni fırsat en üstte.{% else %}FırsatVakti Puanı'na göre sıralı: 30 günlük ortalamaya göre indirim, tüm zamanların en düşüğü, diğer mağazalardaki fiyat ve temiz fiyat geçmişi.{% endif %}</p>
     </div>
     <div class="fv-seg" role="tablist" aria-label="Sıralama">
       {% for key, label in tabs %}

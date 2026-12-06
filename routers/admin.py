@@ -203,13 +203,14 @@ async def admin_panel(request: Request, q: str = ""):
             JOIN pd ON pd.product_id = pgm1.product_id AND p2.platform != pd.platform
             GROUP BY pgm1.product_id
         )
-        SELECT d.*, p.title, p.platform, p.image_url, p.source_url, p.stock, p.stock_qty, sl.slug, cd.other_active_deals
+        SELECT d.*, CASE WHEN d.admin_note LIKE 'Varyant: %' THEN p.title || ' — ' || SUBSTR(d.admin_note, 10) ELSE p.title END AS title,
+               p.platform, p.image_url, p.source_url, p.stock, p.stock_qty, sl.slug, cd.other_active_deals
         FROM deals d
         JOIN products p ON d.product_id=p.id
         LEFT JOIN short_links sl ON sl.deal_id=d.id
         LEFT JOIN cd ON cd.product_id = d.product_id
         WHERE d.status='pending' AND (p.platform != 'amazon' OR p.stock != 'Stok Yok') AND p.platform NOT IN ('beymen','karaca')
-        ORDER BY d.created_at DESC LIMIT 50
+        ORDER BY d.created_at DESC LIMIT 50   -- 2026-12-06: en yeni gelen en üstte
     """).fetchall()
     scan_deals = _scan_deals(db)
     scan_counts = {r["platform"]: r["cnt"] for r in db.execute(f"""
@@ -220,7 +221,20 @@ async def admin_panel(request: Request, q: str = ""):
     """).fetchall()}
     recent_deals = db.execute(
         "SELECT d.*,p.title,p.platform FROM deals d JOIN products p ON d.product_id=p.id"
-        " WHERE d.status!='pending' ORDER BY d.created_at DESC LIMIT 10"
+        " WHERE d.active=1 AND d.status='approved' ORDER BY d.created_at DESC LIMIT 50"
+    ).fetchall()
+    auto_deals = db.execute(
+        "SELECT d.*,p.title,p.platform,p.image_url FROM deals d JOIN products p ON d.product_id=p.id"
+        " WHERE d.status='approved' AND d.admin_note LIKE 'Triaj|auto|%' ORDER BY d.created_at DESC LIMIT 50"
+    ).fetchall()
+    # Telegram özetindeki "senin bakacakların" listesiyle aynı ölçüt (deal_triage._digest_text)
+    review_deals = db.execute(
+        "SELECT d.id,d.product_id,d.old_price,d.new_price,d.discount_pct,d.created_at,d.admin_note,"
+        "p.title,p.platform,p.image_url FROM deals d JOIN products p ON d.product_id=p.id "
+        "WHERE d.status='pending' AND d.admin_note LIKE 'Triaj|review|%' "
+        "AND p.platform IN ('amazon','trendyol','hepsiburada','n11') "
+        "AND (p.platform<>'amazon' OR p.stock<>'Stok Yok') "
+        "ORDER BY split_part(d.admin_note,'|',3)::int DESC, d.created_at DESC LIMIT 30"
     ).fetchall()
     products = _admin_products(db, q)
     # Platform başına son 3 aktif iş — eskiden toplam son 10 kayıt gösteriliyordu,
@@ -256,7 +270,7 @@ async def admin_panel(request: Request, q: str = ""):
     bulk_result = request.session.pop("bulk_result", None)
     return templates.TemplateResponse("admin.html", {
         "request": request, "user": user, "stats": stats,
-        "pending_deals": pending_deals, "recent_deals": recent_deals, "scan_deals": scan_deals,
+        "pending_deals": pending_deals, "auto_deals": auto_deals, "review_deals": review_deals, "recent_deals": recent_deals, "scan_deals": scan_deals,
         "scan_counts": scan_counts, "scan_total": sum(scan_counts.values()),
         "scan_deal_limits": SCAN_DEAL_LIMITS,
         "products": products, "queue": queue, "queue_counts": queue_counts,
@@ -325,29 +339,15 @@ async def admin_approve_deal(deal_id: int, request: Request, affiliate_url: str 
     prod_dict = dict(product)
     prod_dict["deal_id"] = deal_id
     prod_dict["cart_discount"] = bool(deal["cart_discount"])
+    if str(deal["admin_note"] or "").startswith("Varyant: "):     # varyant fırsatı: mesajda varyant adı görünsün
+        prod_dict["title"] = f"{prod_dict.get('title') or 'Ürün'} — {str(deal['admin_note'])[9:]}"
     await publish_deal(db, deal_id, prod_dict, deal["new_price"], deal["old_price"], deal["discount_pct"], slug)
     try:
         await publish_deal_whatsapp(deal_id, prod_dict, deal["new_price"], deal["old_price"], deal["discount_pct"], slug)
     except Exception as e:
         log.warning(f"WhatsApp yayını başarısız (deal #{deal_id}): {e}")
-    title = (prod_dict.get("title") or "Ürün").strip()[:80]
-    pct = deal["discount_pct"]
-    old_p = int(deal["old_price"])
-    new_p = int(deal["new_price"])
-    link = f"https://firsatvakti.com/go/{slug}"
-    info = ""
-    if prod_dict.get("cart_discount"):
-        info += "🛒 Sepette fiyat — sepete ekleyince bu fiyata düşer\n"
-    from telegram_pub import stock_qty_text     # Telegram/WhatsApp ile aynı biçim
-    if stock_qty_text(prod_dict):
-        info += f"📦 Stok: {stock_qty_text(prod_dict)}\n"
-    if (prod_dict.get("seller") or "").strip():
-        info += f"🏪 Satıcı: {prod_dict['seller'].strip()[:60]}\n"
-    if (prod_dict.get("barcode") or "").strip():
-        info += f"🔢 Barkod: {prod_dict['barcode'].strip()}\n"
-    price_line = f"💰 {old_p:,} TL → {new_p:,} TL".replace(",", ".")
-    wa_text = (f"🔥 %{int(pct)} İNDİRİM!\n\n🛍 {title}\n\n{price_line}\n"
-               f"{info}\n👉 {link}\n\n🌐 firsatvakti.com")
+    from telegram_pub import build_deal_message     # Telegram kanalıyla birebir aynı metin (WhatsApp biçimi)
+    wa_text = build_deal_message(prod_dict, deal["new_price"], deal["old_price"], deal["discount_pct"], slug, fmt="wa")
     cache_invalidate_index()
     from urllib.parse import quote
     log.info(f"Deal #{deal_id} onaylandı ve yayınlandı (onaylayan: {user['username']}, {user['role']})")
@@ -387,6 +387,276 @@ async def admin_reject_deal(deal_id: int, request: Request):
     cache_invalidate_index()
     log.info(f"Deal #{deal_id} reddedildi (reddeden: {user['username']}, {user['role']})")
     return RedirectResponse("/admin", status_code=302)
+
+
+def _parse_tr_price(s) -> float | None:
+    """'1.299,90' / '1299.90' / '1299' → float. Geçersizse None."""
+    t = str(s or "").replace("TL", "").replace("₺", "").strip().replace(" ", "")
+    if not t:
+        return None
+    if "," in t:
+        t = t.replace(".", "").replace(",", ".")
+    elif t.count(".") > 1 or (t.count(".") == 1 and len(t.split(".")[1]) == 3):
+        t = t.replace(".", "")          # 1.299 → 1299
+    try:
+        v = float(t)
+    except ValueError:
+        return None
+    return v if v > 0 else None
+
+
+def _gtin_ok(code: str) -> bool:
+    """GTIN-8/12/13/14 sağlama basamağı."""
+    if not code or not code.isdigit() or len(code) not in (8, 12, 13, 14):
+        return False
+    digits = [int(c) for c in code]
+    body, chk = digits[:-1], digits[-1]
+    total = sum(d * (3 if i % 2 == 0 else 1) for i, d in enumerate(reversed(body)))
+    return (10 - total % 10) % 10 == chk
+
+
+def _title_tokens(t: str) -> set:
+    return {w for w in _re.findall(r"[a-z0-9çğıöşü]{3,}", (t or "").lower())}
+
+
+def _manual_checks(db, p, ph) -> list:
+    """Manuel yayından önce gösterilen veri doğruluk uyarıları (boş liste = sorun görünmüyor)."""
+    w = []
+    seller = (p["seller"] or "").strip()
+    if not seller:
+        w.append("Satıcı okunamadı. Ürün sayfasından bakıp aşağıya yaz.")
+    elif len(seller) > 60 or _re.search(r"satıcı|gönderici|sold by", seller, _re.I):
+        w.append(f"Satıcı adı şüpheli: “{seller[:60]}”. Ürün sayfasından doğrula.")
+    bc = (p["barcode"] or "").strip()
+    if not bc:
+        w.append("Barkod yok; başka mağazadaki aynı ürünle eşleşmez.")
+    else:
+        if not _gtin_ok(bc):
+            w.append(f"Barkod ({bc}) geçerli bir EAN/GTIN değil; yanlış okunmuş olabilir.")
+        same = db.execute("SELECT id, platform, title FROM products WHERE barcode=? AND id<>? LIMIT 8",
+                          (bc, p["id"])).fetchall()
+        same_pf = [r for r in same if r["platform"] == p["platform"]]
+        if same_pf:
+            w.append(f"Aynı barkod bu mağazada başka kayıtta da var (#{same_pf[0]['id']}); yinelenen ürün olabilir.")
+        mine = _title_tokens(p["title"])
+        for r in same:
+            if r["platform"] == p["platform"]:
+                continue
+            other = _title_tokens(r["title"])
+            if mine and other and len(mine & other) / max(1, min(len(mine), len(other))) < 0.2:
+                w.append(f"Barkod {r['platform']} #{r['id']} ürünüyle aynı ama başlıklar uyuşmuyor: “{(r['title'] or '')[:50]}”. Barkod yanlış olabilir.")
+                break
+    if p["stock"] == "Stok Yok":
+        w.append("Ürün şu an stokta yok görünüyor.")
+    if not ph:
+        w.append("Taranmış fiyat yok.")
+    else:
+        try:
+            from datetime import datetime as _dt
+            age = (_dt.utcnow() - _dt.strptime(str(ph["scraped_at"])[:19], "%Y-%m-%d %H:%M:%S")).total_seconds() / 3600
+            if age > 6:
+                w.append(f"Son tarama {int(age)} saat önce; fiyat güncel olmayabilir.")
+        except Exception:
+            pass
+    return w
+
+
+def _manual_product_info(db, product_id: int) -> dict | None:
+    p = db.execute("SELECT id, platform, title, image_url, source_url, stock, seller, brand, barcode "
+                   "FROM products WHERE id=?", (product_id,)).fetchone()
+    if not p:
+        return None
+    ph = db.execute("SELECT price_value, scraped_at FROM price_history WHERE product_id=? "
+                    "ORDER BY scraped_at DESC, id DESC LIMIT 1", (product_id,)).fetchone()
+    active = db.execute("SELECT id, new_price FROM deals WHERE product_id=? AND status='approved' AND active=1 "
+                        "ORDER BY id DESC LIMIT 1", (product_id,)).fetchone()
+    return {
+        "product_id": p["id"], "platform": p["platform"], "title": p["title"], "image_url": p["image_url"],
+        "source_url": p["source_url"], "stock": p["stock"], "seller": p["seller"], "brand": p["brand"],
+        "barcode": p["barcode"],
+        "price": ph["price_value"] if ph else None, "scraped_at": str(ph["scraped_at"]) if ph else None,
+        "ready": bool(p["title"] and ph), "active_deal": dict(active) if active else None,
+        "checks": _manual_checks(db, p, ph),
+    }
+
+
+@router.post("/admin/manual/lookup")
+async def admin_manual_lookup(request: Request, background_tasks: BackgroundTasks, url: str = Form(...),
+                              rescan: str = Form("")):
+    """Manuel fırsat: linki çöz, ürünü kaydet/taramaya al, product_id döndür (tarama bitince /admin/manual/product/{id})."""
+    require_admin(request)
+    from hepsiburada_link import is_hb_short_url, normalize_hb_url, resolve_hb_short_url
+    from scraper_router import extract_product_id, extract_url_from_text, is_valid_product_url, normalize_product_url
+    db = get_db()
+    link = extract_url_from_text(url)
+    if not link:
+        return JSONResponse({"ok": False, "error": "Geçerli bir link bulunamadı."}, status_code=400)
+    platform = detect_platform(link)
+    if is_hb_short_url(link):
+        hb = await resolve_hb_short_url(link)
+        if not hb.ok:
+            return JSONResponse({"ok": False, "error": hb.error}, status_code=400)
+        link, platform = hb.url, "hepsiburada"
+    elif is_short_url(link) or not platform:
+        link = await resolve_short_url(link)
+        platform = detect_platform(link)
+    if not platform or platform in SCAN_ONLY_PLATFORMS:
+        return JSONResponse({"ok": False, "error": "Yalnız Amazon, Trendyol, Hepsiburada ve N11 linkleri."}, status_code=400)
+    link = normalize_product_url(link, platform)
+    if platform == "hepsiburada":
+        link = normalize_hb_url(link)
+    if not is_valid_product_url(link, platform):
+        return JSONResponse({"ok": False, "error": "Bu bir ürün sayfası linki değil."}, status_code=400)
+    clean = clean_tracking_params(link, platform)
+    # 1) ÖNCE sistemde var mı: tam link, yoksa mağaza ürün kimliği (ASIN/SKU/içerik no)
+    existing, matched_by = db.execute("SELECT id, source_url FROM products WHERE source_url=?", (clean,)).fetchone(), "link"
+    if not existing:
+        pid_str = extract_product_id(link, platform)
+        if pid_str:
+            # Hepsiburada kayıtlarında kod 'pm-HBC…' ya da 'HBC…' olarak durabilir: ikisine de bak
+            bare = pid_str[3:] if pid_str[:3].lower() == "pm-" else pid_str
+            existing = db.execute("SELECT id, source_url FROM products WHERE platform=? AND asin_or_id IN (?,?) ORDER BY id LIMIT 1",
+                                  (platform, bare, "pm-" + bare)).fetchone()
+            matched_by = "id"
+    if existing:
+        # Var olan kayıt kullanılır, yeni ürün satırı AÇILMAZ (çakışma olmaz). Tarama yalnız veri
+        # eski/eksikse ya da "yeniden tara" istenirse yapılır.
+        product_id = existing["id"]
+        last = db.execute("SELECT scraped_at FROM price_history WHERE product_id=? ORDER BY scraped_at DESC, id DESC LIMIT 1",
+                          (product_id,)).fetchone()
+        stale = True
+        if last:
+            try:
+                from datetime import datetime as _dt
+                stale = (_dt.utcnow() - _dt.strptime(str(last["scraped_at"])[:19], "%Y-%m-%d %H:%M:%S")).total_seconds() > 6 * 3600
+            except Exception:
+                stale = True
+        refreshed = bool(rescan == "1" or stale)
+        if refreshed:
+            try:
+                enqueue_url(db, existing["source_url"], platform)
+            except ValueError as e:
+                return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+            await _dispatch_scrape(product_id, existing["source_url"], platform, background_tasks)
+        return JSONResponse({"ok": True, "product_id": product_id, "existed": True, "matched_by": matched_by,
+                             "existing_url": existing["source_url"], "refreshed": refreshed,
+                             "prev_scraped_at": str(last["scraped_at"]) if last else None})
+    # 2) Sistemde yok: ürünü ekle ve tara
+    try:
+        product_id = enqueue_url(db, link, platform)
+    except ValueError as e:
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+    await _dispatch_scrape(product_id, link, platform, background_tasks)
+    return JSONResponse({"ok": True, "product_id": product_id, "existed": False})
+
+
+@router.get("/admin/manual/product/{product_id}")
+async def admin_manual_product(product_id: int, request: Request):
+    require_admin(request)
+    info = _manual_product_info(get_db(), product_id)
+    if not info:
+        return JSONResponse({"ok": False, "error": "Ürün yok"}, status_code=404)
+    return JSONResponse({"ok": True, **info})
+
+
+@router.get("/admin/manual/preview")
+async def admin_manual_preview(request: Request, product_id: int, old_price: str, new_price: str):
+    """Yayınlanacak mesajın (Telegram/WhatsApp metni) önizlemesi."""
+    require_admin(request)
+    from telegram_pub import build_deal_message
+    db = get_db()
+    p = db.execute("SELECT * FROM products WHERE id=?", (product_id,)).fetchone()
+    old, new = _parse_tr_price(old_price), _parse_tr_price(new_price)
+    if not p or not old or not new or new >= old:
+        return JSONResponse({"ok": False})
+    d = dict(p)
+    d["cart_discount"] = False
+    pct = round((old - new) / old * 100, 1)
+    return JSONResponse({"ok": True, "text": build_deal_message(d, new, old, pct, "onizleme", fmt="wa")})
+
+
+def _sharer_code(db, user) -> str:
+    """Paylaşanın kod ismi (yalnız panelde görünür). Kayıtlı yoksa FV-<id>."""
+    row = db.execute("SELECT value FROM settings WHERE key=?", (f"sharer_code_{user['id']}",)).fetchone()
+    return (row["value"] if row and row["value"] else f"FV-{int(user['id']):02d}")
+
+
+@router.get("/admin/manual/sharer")
+async def admin_manual_sharer(request: Request):
+    user = require_admin(request)
+    return JSONResponse({"ok": True, "code": _sharer_code(get_db(), user), "username": user["username"]})
+
+
+@router.post("/admin/manual/publish")
+async def admin_manual_publish(request: Request, product_id: int = Form(...), old_price: str = Form(...),
+                               new_price: str = Form(...), note: str = Form(""), affiliate_url: str = Form(""),
+                               seller: str = Form(""), barcode: str = Form(""), ack: str = Form(""),
+                               sharer: str = Form("")):
+    """Elle bulunan indirimi hemen yayınla (onay adımı yok; admin zaten girdi). Fiyatları admin verir.
+    Satıcı/barkod elle düzeltilebilir; veri uyarısı varsa `ack=1` (kontrol ettim) şart."""
+    user = require_admin(request)
+    db = get_db()
+    # Paylaşan kod ismi: formdan gelen kaydedilir (kişiye bağlı); başka kişiyle çakışmasın
+    code = _re.sub(r"[^\w\-]", "", sharer.strip())[:20] or _sharer_code(db, user)
+    taken = db.execute("SELECT 1 FROM settings WHERE key LIKE 'sharer_code_%' AND key<>? AND lower(value)=lower(?)",
+                       (f"sharer_code_{user['id']}", code)).fetchone()
+    if taken:
+        return JSONResponse({"ok": False, "error": f"“{code}” kod ismi başka bir kişide kayıtlı, başka bir kod ismi yaz"}, status_code=400)
+    cur_row = db.execute("SELECT seller, barcode FROM products WHERE id=?", (product_id,)).fetchone()
+    if not cur_row:
+        return JSONResponse({"ok": False, "error": "Ürün bulunamadı"}, status_code=404)
+    seller, barcode = seller.strip()[:80], _re.sub(r"\D", "", barcode)
+    barcode_changed = barcode != (cur_row["barcode"] or "")
+    # Yalnız admin barkodu DEĞİŞTİRDİYSE doğrula. Kayıtlı barkod geçersizse (scraper öyle okumuş)
+    # form onu aynen geri yollar; bu bir hata değil, uyarı + "kontrol ettim" kutusuyla geçilir.
+    if barcode and barcode_changed and not _gtin_ok(barcode):
+        return JSONResponse({"ok": False, "error": "Girdiğin barkod geçerli bir EAN/GTIN değil (8, 12, 13 veya 14 hane)"}, status_code=400)
+    if seller and seller != (cur_row["seller"] or ""):
+        db.execute("UPDATE products SET seller=? WHERE id=?", (seller, product_id))
+    if barcode and barcode_changed:
+        db.execute("UPDATE products SET barcode=? WHERE id=?", (barcode, product_id))
+    db.commit()
+    info = _manual_product_info(db, product_id)
+    if not info:
+        return JSONResponse({"ok": False, "error": "Ürün bulunamadı"}, status_code=404)
+    if info["checks"] and ack != "1":
+        return JSONResponse({"ok": False, "error": "Veri uyarılarını kontrol edip onay kutusunu işaretle"}, status_code=400)
+    if info["platform"] in SCAN_ONLY_PLATFORMS:
+        return JSONResponse({"ok": False, "error": "Bu platform yayınlanmıyor"}, status_code=400)
+    old, new = _parse_tr_price(old_price), _parse_tr_price(new_price)
+    if not old or not new:
+        return JSONResponse({"ok": False, "error": "Fiyatları sayı olarak gir (ör. 1.299,90)"}, status_code=400)
+    if new >= old:
+        return JSONResponse({"ok": False, "error": "İndirimli fiyat eski fiyattan düşük olmalı"}, status_code=400)
+    pct = round((old - new) / old * 100, 1)
+    now = now_str()
+    db.execute(
+        "INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+        (f"sharer_code_{user['id']}", code, now))
+    note_txt = f"Manuel|{code}|{note.strip()[:200].replace('|', '/')}"     # Manuel|<kod ismi>|<not>
+    # Aynı üründe yayında olan eski fırsat varsa pasifleştir (sitede çift fırsat olmasın)
+    db.execute("UPDATE deals SET active=0 WHERE product_id=? AND status='approved' AND active=1", (product_id,))
+    pend = db.execute("SELECT id FROM deals WHERE product_id=? AND status='pending' ORDER BY id DESC LIMIT 1",
+                      (product_id,)).fetchone()
+    if pend:
+        deal_id = pend["id"]
+        db.execute("UPDATE deals SET old_price=?,new_price=?,discount_pct=?,admin_note=?,cart_discount=0,created_at=? WHERE id=?",
+                   (old, new, pct, note_txt, now, deal_id))
+    else:
+        cur = db.execute(
+            "INSERT INTO deals(product_id,old_price,new_price,discount_pct,active,status,cart_discount,admin_note,created_at) "
+            "VALUES(?,?,?,?,0,'pending',0,?,?)", (product_id, old, new, pct, note_txt, now))
+        deal_id = cur.lastrowid
+        db.execute("INSERT INTO deal_publish_log(product_id,discount_pct,published_at,deal_id) VALUES(?,?,?,?)",
+                   (product_id, round(pct), now, deal_id))
+    if not db.execute("SELECT 1 FROM short_links WHERE deal_id=?", (deal_id,)).fetchone():
+        db.execute("INSERT INTO short_links(deal_id,slug,created_at) VALUES(?,?,?)", (deal_id, make_short_slug(), now))
+    db.commit()
+    log.info(f"[manuel] deal #{deal_id} ürün #{product_id} {old}→{new} %{pct} paylaşan={code} ({user['username']})")
+    resp = await admin_approve_deal(deal_id, request, affiliate_url=affiliate_url)
+    return JSONResponse({"ok": True, "deal_id": deal_id, "discount_pct": pct,
+                         "redirect": resp.headers.get("location", "/admin")})
 
 
 @router.post("/admin/deals/reject-all-pending")

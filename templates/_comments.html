@@ -1,0 +1,98 @@
+{# Ortak yorum bölümü. Gerekli: pid (ürün id), comments_data, user #}
+<section class="fv-panel" id="comments" style="margin-top:24px;">
+  <h2>Yorumlar {% if comments_data and comments_data.total > 0 %}<small>{{ comments_data.total }} yorum</small>{% endif %}</h2>
+
+  {% if comments_data and comments_data.avg_rating %}
+  <div style="display:flex;align-items:center;gap:24px;flex-wrap:wrap;padding:16px;background:var(--fv-soft);border-radius:12px;margin-bottom:18px;">
+    <div style="text-align:center;min-width:80px;">
+      <div style="font-size:38px;font-weight:800;line-height:1;color:var(--fv-ink);">{{ comments_data.avg_rating }}</div>
+      <div style="color:#f59e0b;font-size:13px;letter-spacing:1px;" aria-hidden="true">{% for i in range(comments_data.avg_rating|round|int) %}★{% endfor %}</div>
+      <div class="fv-muted" style="font-size:12px;">{{ comments_data.rated_count }} puan</div>
+    </div>
+    <div style="flex:1 1 220px;display:flex;flex-direction:column;gap:4px;">
+      {% for star in [5,4,3,2,1] %}
+      {% set pct = (comments_data.rating_dist[star] / comments_data.rated_count * 100) if comments_data.rated_count > 0 else 0 %}
+      <div style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--fv-sub);">
+        <span style="width:12px;text-align:right;">{{ star }}</span>
+        <div style="flex:1;height:6px;background:var(--fv-line);border-radius:3px;overflow:hidden;"><div style="height:100%;width:{{ pct }}%;background:#f59e0b;"></div></div>
+        <span style="width:22px;text-align:right;">{{ comments_data.rating_dist[star] }}</span>
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+  {% endif %}
+
+  {% if user %}
+  <form action="/api/comment" method="post" class="fv-form" style="background:var(--fv-soft);border-radius:12px;padding:16px;margin-bottom:18px;">
+    <input type="hidden" name="product_id" value="{{ pid }}">
+    <fieldset style="border:0;padding:0;margin:0;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+      <legend class="fv-field" style="float:left;margin-right:6px;">Puan</legend>
+      {% for i in range(1,6) %}
+      <label style="cursor:pointer;"><input type="radio" name="rating" value="{{ i }}" class="star-radio fv-sr"><span class="star-label" style="font-size:22px;color:#f59e0b;opacity:.3;" aria-label="{{ i }} yıldız">★</span></label>
+      {% endfor %}
+      <span class="fv-muted" style="font-size:12px;">(isteğe bağlı)</span>
+    </fieldset>
+    <label class="fv-field" for="fv-comment">Yorumun
+      <textarea id="fv-comment" name="body" rows="3" required minlength="3" maxlength="2000" placeholder="Bu ürün hakkında ne düşünüyorsun?"></textarea>
+    </label>
+    <div style="display:flex;justify-content:flex-end;"><button type="submit" class="fv-btn accent">Yorum yap</button></div>
+  </form>
+  {% else %}
+  <p class="fv-alert info" style="margin-bottom:18px;"><span>Yorum yapmak için <a class="fv-link" href="/login">giriş yap</a>.</span></p>
+  {% endif %}
+
+  {% if comments_data and comments_data.comments %}
+  <div class="fv-rows">
+    {% for c in comments_data.comments %}
+    <div class="fv-rowi" style="align-items:flex-start;flex-wrap:nowrap;">
+      <div class="user-avatar" style="width:36px;height:36px;flex:none;" aria-hidden="true">{{ c.username[:2]|upper }}</div>
+      <div class="fv-grow">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px;">
+          <strong style="color:var(--fv-ink);">{{ c.username }}</strong>
+          {% if c.rating %}<span style="color:#f59e0b;letter-spacing:1px;" aria-label="{{ c.rating }} yıldız">{% for i in range(c.rating) %}★{% endfor %}</span>{% endif %}
+          <span class="fv-muted" style="font-size:12px;">{{ c.created_at[:10] }}</span>
+        </div>
+        <p style="margin:2px 0 6px;font-size:14px;line-height:1.6;color:var(--fv-ink);">{{ c.body }}</p>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          {% if user %}
+          <form action="/api/comment/{{ c.id }}/vote" method="post"><input type="hidden" name="vote" value="1"><button class="fv-btn sm ghost" aria-label="Faydalı">▲ {{ c.upvotes or 0 }}</button></form>
+          <form action="/api/comment/{{ c.id }}/vote" method="post"><input type="hidden" name="vote" value="-1"><button class="fv-btn sm ghost" aria-label="Faydalı değil">▼ {{ c.downvotes or 0 }}</button></form>
+          {% else %}
+          <span class="fv-muted" style="font-size:12px;">▲ {{ c.upvotes or 0 }} · ▼ {{ c.downvotes or 0 }}</span>
+          {% endif %}
+          {% if user and (user.id == c.user_id or user.role == 'admin') %}
+          <form action="/api/comment/{{ c.id }}/delete" method="post" onsubmit="return confirm('Yorum silinsin mi?')"><button class="fv-btn sm danger">Sil</button></form>
+          {% endif %}
+        </div>
+
+        {% if c.replies %}
+        <div style="margin-top:10px;padding-left:14px;border-left:2px solid var(--fv-line);display:flex;flex-direction:column;gap:8px;">
+          {% for r in c.replies %}
+          <div>
+            <div style="font-size:12px;"><strong style="color:var(--fv-ink);">{{ r.username }}</strong> <span class="fv-muted" style="font-size:11px;">{{ r.created_at[:10] }}</span></div>
+            <p style="margin:2px 0 0;font-size:13.5px;line-height:1.55;color:var(--fv-ink);">{{ r.body }}</p>
+          </div>
+          {% endfor %}
+        </div>
+        {% endif %}
+
+        {% if user %}
+        <details style="margin-top:8px;">
+          <summary class="fv-link" style="font-size:13px;cursor:pointer;">Yanıtla</summary>
+          <form action="/api/comment" method="post" class="fv-inline" style="margin-top:8px;">
+            <input type="hidden" name="product_id" value="{{ pid }}">
+            <input type="hidden" name="parent_id" value="{{ c.id }}">
+            <label for="fv-reply-{{ c.id }}" class="fv-sr">Yanıtın</label>
+            <input id="fv-reply-{{ c.id }}" class="fv-input" name="body" required minlength="3" maxlength="2000" placeholder="Yanıtın…">
+            <button type="submit" class="fv-btn">Gönder</button>
+          </form>
+        </details>
+        {% endif %}
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+  {% else %}
+  <p class="fv-muted" style="text-align:center;padding:20px 0;">Henüz yorum yok. İlk yorumu sen yap.</p>
+  {% endif %}
+</section>
